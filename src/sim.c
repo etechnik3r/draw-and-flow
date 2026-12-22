@@ -18,13 +18,13 @@ struct {
   f32 h, G, Wpx, vmax, margin, cell, scell, wc;
   f32 HK, rho0, kP, kN, dmax, viscosity, sandDamp, wetFriction, shock;
   f32 grainDens, sandWaterDrag, sandSubFull, sandWaterVisc, sandRho, sandPressF, sandDmax, darcy, sandPushMax;
-  f32 rSand, rWater;               // größter Radius eines Sandkorns, mittlerer eines Tropfens
+  f32 creep, rSand, rWater;               // größter Radius eines Sandkorns, mittlerer eines Tropfens
   f32 muS, muK, wallMu0, wallMu1, drag0, drag1;
 } F;
 struct {
   i32 n, nSand, gCols, gRows, sgCols, sgRows, wCols, wRows, fric, threads;
-  f32 *x, *y, *px, *py, *vx, *vy, *r, *im, *rho, *rhoN, *shade, *nw, *swx, *swy;
-  u8 *type, *nc, *wet;
+  f32 *x, *y, *px, *py, *vx, *vy, *r, *im, *rho, *rhoN, *shade, *nw, *swx, *swy, *ax, *ay;   // ax, ay: Ankerpunkt der Ruheerkennung
+  u8 *type, *nc, *wet, *rest, *gnd;                         // rest: Bilder in Ruhe, REST = eingerastet; gnd: Auflage
   i32 *pCell, *order, *cellStart; f32 *tmp;                  // tmp: je sortiertem Feld maxP+4 Werte
   f32 *segAx, *segAy, *segBx, *segBy, *segR; i32 *sgStart, *sgIdx; f32 *shelter;
   i32 *list; u8 *nList;                                      // Nachbarliste für Paare mit Sand
@@ -36,6 +36,13 @@ EXP(iptr) void *iptr(void) { return &I; }
 #define MAXBANDS 256
 static i32 bandRow[MAXBANDS + 1], nBands;
 
+// Ruheerkennung (Haftreibung): Ein Korn, das REST Bilder lang innerhalb von F.creep um seinen Anker bleibt, rastet ein.
+// Es ist dann unbeweglich, bis ein Nachbar schneller als WAKE px/s wird, Kontakte wegfallen, Wind oder Strömung angreift.
+// Einrasten darf nur, was getragen wird: von flachem Boden (gnd Bit 2, Neigung < 35°) oder von einem ruhenden Korn darunter
+// (Bit 1). So ruht ein Haufen von unten nach oben; Brücken in einem Trichter haben keine Auflage und brechen weiter ein.
+// Ohne das zittert ein Haufen endlos: Schwerkraft drückt die Körner ineinander, die Kontakte schieben sie wieder heraus.
+#define REST 30
+#define WAKE 40.f
 INL f32 fmin_(f32 a, f32 b) { return a < b ? a : b; }
 INL i32 clampi(i32 v, i32 hi) { return v < 0 ? 0 : v > hi ? hi : v; }
 // e^x für |x| <= 6, Fehler < 0,3 % (nur Gewichtsverhältnis der Schock-Propagation)
@@ -62,8 +69,17 @@ INL void contact(i32 i, i32 j, int count) {
     if (nc[i] < 255) nc[i]++; if (nc[j] < 255) nc[j]++;
     if (!type[j]) wet[i] = 1; if (!type[i]) wet[j] = 1;
   }
+  u8 *rest = I.rest; int si = rest[i] >= REST, sj = rest[j] >= REST;
+  if (count && type[i] && type[j] && d2 < R * R * 1.2f && dy * dy > 0.25f * d2) {
+    if (dy > 0) { if (sj) I.gnd[i] |= 1; } else if (si) I.gnd[j] |= 1;
+  }
+  if (si && sj) return;
+  if ((si || sj) && type[i] == type[j] && d2 < R * R * 1.8f) {   // auch ohne Berührung: ein wegfallendes Korn weckt seine Nachbarn
+    const i32 a = si ? j : i;
+    if (I.vx[a] * I.vx[a] + I.vy[a] * I.vy[a] > WAKE * WAKE) { rest[i] = rest[j] = 0; si = sj = 0; }
+  }
   if (d2 >= R * R || d2 < 1e-12f) return;
-  f32 d = __builtin_sqrtf(d2), nx = dx / d, ny = dy / d, pen = R - d, wi = I.im[i], wj = I.im[j];
+  f32 d = __builtin_sqrtf(d2), nx = dx / d, ny = dy / d, pen = R - d, wi = si ? 0 : I.im[i], wj = sj ? 0 : I.im[j];
   if (type[i] != type[j]) {
     // Der Tropfen weicht vollständig aus (Verdrängung). Rückwirkung aufs Korn: Auftrieb + Widerstand in integrate().
     if (!type[i]) { wi = 1; wj = 0; } else { wi = 0; wj = 1; }
@@ -217,6 +233,11 @@ static void integrate(i32 a, i32 e) {
   const f32 h = F.h, v2max = F.vmax * F.vmax;
   f32 *x = I.x, *y = I.y, *vx = I.vx, *vy = I.vy;
   for (i32 i = a; i < e; i++) {
+    if (I.rest[i] >= REST) {
+      const f32 q = I.nw[i], a = q > 0 ? I.swx[i] / q : 0, b = q > 0 ? I.swy[i] / q : 0;
+      if (I.nc[i] >= 2 && !(F.Wpx != 0 && I.nc[i] < 6) && a * a + b * b < WAKE * WAKE) { vx[i] = vy[i] = 0; I.px[i] = x[i]; I.py[i] = y[i]; continue; }
+      I.rest[i] = 0;
+    }
     const i32 t = I.type[i], nc = I.nc[i]; const f32 drag = t ? F.drag1 : F.drag0;
     f32 ax = 0, ay = F.G, u = vx[i], v = vy[i], wf = 0;
     if (F.Wpx != 0) {   // Windschatten
@@ -249,6 +270,7 @@ INL i32 cross(f32 ax, f32 ay, f32 bx, f32 by, f32 cx, f32 cy, f32 dx, f32 dy) {
 static void collide(i32 a, i32 e) {
   f32 *x = I.x, *y = I.y, *px = I.px, *py = I.py; const f32 is = 1 / F.scell;
   for (i32 i = a; i < e; i++) {
+    if (I.rest[i] >= REST) continue;
     i32 c = clampi((i32)((y[i] + F.margin) * is), I.sgRows - 1) * I.sgCols + clampi((i32)((x[i] + F.margin) * is), I.sgCols - 1);
     const i32 k0 = I.sgStart[c], k1 = I.sgStart[c + 1]; if (k0 == k1) continue;
     const f32 mu = (I.type[i] ? F.wallMu1 : F.wallMu0) * (I.wet[i] ? F.wetFriction : 1);
@@ -259,6 +281,7 @@ static void collide(i32 a, i32 e) {
       if (d2 >= R * R) continue;
       const f32 d = __builtin_sqrtf(d2); f32 nx, ny;
       if (d < 1e-6f) { const f32 l = l2 > 0 ? __builtin_sqrtf(l2) : 1; nx = -aby / l; ny = abx / l; } else { nx = dx / d; ny = dy / d; }
+      if (ny < -0.82f) I.gnd[i] |= 2;
       const f32 pen = R - d; x[i] += nx * pen; y[i] += ny * pen;
       if (mu > 0) {
         const f32 dt = (y[i] - py[i]) * nx - (x[i] - px[i]) * ny, adt = __builtin_fabsf(dt), corr = adt <= mu * pen ? dt : dt * mu * pen / adt;
@@ -289,6 +312,15 @@ static void velocity(i32 a, i32 e) {   // Geschwindigkeit aus Positionen; Summen
   __builtin_memset(I.rho + a, 0, n * 4); __builtin_memset(I.rhoN + a, 0, n * 4);
   __builtin_memset(I.nw + a, 0, n * 4); __builtin_memset(I.swx + a, 0, n * 4); __builtin_memset(I.swy + a, 0, n * 4);
 }
+static void settle(i32 a, i32 e) {     // einmal je Bild
+  for (i32 i = a; i < e; i++) {
+    if (!I.type[i]) continue;
+    if (I.rest[i] >= REST) { if (!I.gnd[i]) I.rest[i] = 0; continue; }
+    const f32 dx = I.x[i] - I.ax[i], dy = I.y[i] - I.ay[i];
+    if (I.nc[i] >= 2 && dx * dx + dy * dy < F.creep * F.creep) { if (I.rest[i] < REST - 1 || I.gnd[i]) I.rest[i]++; }
+    else { I.ax[i] = I.x[i]; I.ay[i] = I.y[i]; I.rest[i] = 0; }
+  }
+}
 static void cells(i32 a, i32 e) {
   const f32 ic = 1 / F.cell, icx = CX * ic;
   for (i32 i = a; i < e; i++)
@@ -296,13 +328,13 @@ static void cells(i32 a, i32 e) {
 }
 static void permute(i32 f) {           // Feld f in Zellreihenfolge umsortieren
   const i32 n = I.n, *o = I.order;
-  if (f == 2 || f == 3 || (f >= 11 && f <= 13 && !I.nSand)) return;   // px/py werden neu gesetzt, nw/swx/swy sind ohne Sand 0
-  if (f < 14) { f32 *s = (&I.x)[f], *t = I.tmp + f * (I.maxP + 4); for (i32 k = 0; k < n; k++) t[k] = s[o[k]]; __builtin_memcpy(s, t, n * 4); }
-  else { u8 *s = (&I.type)[f - 14], *t = (u8 *)(I.tmp + f * (I.maxP + 4)); for (i32 k = 0; k < n; k++) t[k] = s[o[k]]; __builtin_memcpy(s, t, n); }
+  if (f == 2 || f == 3 || (f >= 11 && f <= 15 && !I.nSand)) return;   // px/py werden neu gesetzt, nw/swx/swy sind ohne Sand 0
+  if (f < 16) { f32 *s = (&I.x)[f], *t = I.tmp + f * (I.maxP + 4); for (i32 k = 0; k < n; k++) t[k] = s[o[k]]; __builtin_memcpy(s, t, n * 4); }
+  else { u8 *s = (&I.type)[f - 16], *t = (u8 *)(I.tmp + f * (I.maxP + 4)); for (i32 k = 0; k < n; k++) t[k] = s[o[k]]; __builtin_memcpy(s, t, n); }
 }
 
 // ---------- Phasen und Threads ----------
-enum { P_PAIR0, P_PAIR1, P_INT, P_COLL, P_VEL, P_CELL, P_PERM, P_SAVE, P_COLLVEL, P_LIST };
+enum { P_PAIR0, P_PAIR1, P_INT, P_COLL, P_VEL, P_CELL, P_PERM, P_SAVE, P_COLLVEL, P_LIST, P_SETTLE };
 #define CHUNK 1024
 static i32 phase, arg;
 static void job(i32 c) {
@@ -311,6 +343,7 @@ static void job(i32 c) {
     case P_PAIR0: pairs(2 * c, arg); break; case P_PAIR1: pairs(2 * c + 1, arg); break;
     case P_INT: integrate(a, e); break; case P_COLL: collide(a, e); break;
     case P_COLLVEL: collide(a, e); velocity(a, e); break;
+    case P_SETTLE: settle(a, e); break;
     case P_LIST: buildList(c); break;
     case P_CELL: cells(a, e); break; case P_PERM: permute(c); break;
     case P_SAVE: __builtin_memcpy(I.px + a, I.x + a, (e - a) * 4); __builtin_memcpy(I.py + a, I.y + a, (e - a) * 4); break;
@@ -364,7 +397,7 @@ EXP(grid) void grid(void) {
       while (m > cs[c] && I.y[o[m - 1]] < Y) { o[m] = o[m - 1]; m--; }
       o[m] = q;
     }
-  run(P_PERM, 0, 17);
+  run(P_PERM, 0, 21);
   for (i32 i = 0; i < n; i++) o[i] = pc[o[i]];
   __builtin_memcpy(pc, o, n * 4);
   // Bänder mit etwa gleich vielen Partikeln, Band 0 unten, jedes mindestens eine Zeile hoch
@@ -380,4 +413,8 @@ EXP(pairPhase) void pairPhase(i32 mode) { run(P_PAIR0, mode, (nBands + 1) / 2); 
 EXP(preStab) void preStab(void) { I.fric = 0; run(P_SAVE, 0, CHUNKS); pairPhase(PRE); run(P_COLL, 0, CHUNKS); I.fric = 1; }
 EXP(integrateAll) void integrateAll(void) { run(P_INT, 0, CHUNKS); }
 EXP(collideVel) void collideVel(void) { run(P_COLLVEL, 0, CHUNKS); }
-EXP(resetContacts) void resetContacts(void) { __builtin_memset(I.nc, 0, I.n); __builtin_memset(I.wet, 0, I.n); }
+EXP(resetContacts) void resetContacts(void) { __builtin_memset(I.nc, 0, I.n); __builtin_memset(I.wet, 0, I.n);
+  // Bodenkontakt eingerasteter Körner bleibt gültig (sie prüfen keine Striche; ändern sich Striche, weckt JS alle)
+  for (i32 i = 0; i < I.n; i++) I.gnd[i] = I.rest[i] >= REST ? I.gnd[i] & 2 : 0;
+}
+EXP(settleAll) void settleAll(void) { if (I.nSand) run(P_SETTLE, 0, CHUNKS); }
