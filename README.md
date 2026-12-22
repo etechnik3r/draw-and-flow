@@ -43,6 +43,7 @@ Bernsteinfarbene Striche gehören zur Aufgabe und lassen sich nicht radieren. Un
 - Viskosität (XSPH) als einstellbare Dämpfung: Schwappen klingt ab, das Becken wird still.
 - Sand: harte Kontakte mit Coulomb-Reibung, Schock-Propagation und Vorstabilisierung (stabile Haufen). Kontakte sind plastisch: Eine aufgelöste Überlappung beschleunigt ein Korn höchstens mit 4 g, sonst spritzen dichte Haufen.
 - Ruheerkennung für Sand (Haftreibung): Ein Korn, das eine halbe Sekunde lang nicht vom Fleck kommt und von flachem Boden oder einem ruhenden Korn getragen wird, rastet ein. Bewegte Nachbarn, Bälle, Wind, Strömung und geänderte Striche wecken es.
+- Schüttwinkel: Liegt ein Korn seitlich steiler als 45° frei, haftet es nicht und rollt ab. Runde Körner ohne Drehung türmen sich sonst auf über 70°. Gerieselte Kegel haben so etwa 45–50° Neigung.
 - Sand im Wasser: Der Tropfen weicht dem Korn aus (Verdrängung, der Pegel steigt). Auftrieb nach Archimedes mit Korndichte 2,65 (Quarz) und Widerstand relativ zum umgebenden Wasser: Ein Einzelkorn sinkt mit ≈ 0,4 m/s und setzt sich als Sediment am Boden ab. Körner wirken fürs Wasser als Randpartikel (zählen in der Dichte, drücken mit dem Wasserdruck; Akinci et al. 2012). Eingeschlossenes Porenwasser wird schrittweise herausgedrückt und durch Darcy-Reibung gebremst; sonst schießt es mit Tausenden px/s heraus.
 - Bälle im Wasser: Auftrieb nach Archimedes aus dem eingetauchten Anteil plus Strömungswiderstand; Rollen mit Haftreibung.
 

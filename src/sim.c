@@ -18,7 +18,7 @@ struct {
   f32 h, G, Wpx, vmax, margin, cell, scell, wc;
   f32 HK, rho0, kP, kN, dmax, viscosity, sandDamp, wetFriction, shock;
   f32 grainDens, sandWaterDrag, sandSubFull, sandWaterVisc, sandRho, sandPressF, sandDmax, darcy, sandPushMax;
-  f32 creep, rSand, rWater;               // größter Radius eines Sandkorns, mittlerer eines Tropfens
+  f32 creep, repose, rSand, rWater;               // größter Radius eines Sandkorns, mittlerer eines Tropfens
   f32 muS, muK, wallMu0, wallMu1, drag0, drag1;
 } F;
 struct {
@@ -38,11 +38,16 @@ static i32 bandRow[MAXBANDS + 1], nBands;
 
 // Ruheerkennung (Haftreibung): Ein Korn, das REST Bilder lang innerhalb von F.creep um seinen Anker bleibt, rastet ein.
 // Es ist dann unbeweglich, bis ein Nachbar schneller als WAKE px/s wird, Kontakte wegfallen, Wind oder Strömung angreift.
-// Einrasten darf nur, was getragen wird: von flachem Boden (gnd Bit 2, Neigung < 35°) oder von einem ruhenden Korn darunter
-// (Bit 1). So ruht ein Haufen von unten nach oben; Brücken in einem Trichter haben keine Auflage und brechen weiter ein.
+// Einrasten darf nur, was getragen wird: von flachem Boden (Neigung < 35°) oder von einem ruhenden Korn darunter. So ruht
+// ein Haufen von unten nach oben; Brücken in einem Trichter haben keine Auflage und brechen weiter ein.
+// Schüttwinkel: Liegt ein Korn links oder rechts steiler als F.repose (Tangens) frei, haftet es nicht und rollt ab.
+// Runde Körner ohne Drehung verhaken sich sonst zu Türmen mit über 70° Neigung.
 // Ohne das zittert ein Haufen endlos: Schwerkraft drückt die Körner ineinander, die Kontakte schieben sie wieder heraus.
 #define REST 30
 #define WAKE 40.f
+enum { SUPP = 1, FLOOR = 2, LEFT = 4, RIGHT = 8, LOOSE = 16 };   // Bits in gnd
+#define STEEP(g) (!((g) & FLOOR) && ((g) & (LEFT | RIGHT)) != (LEFT | RIGHT))
+#define CARRIED(g) ((g) & (SUPP | FLOOR) && !STEEP(g))
 INL f32 fmin_(f32 a, f32 b) { return a < b ? a : b; }
 INL i32 clampi(i32 v, i32 hi) { return v < 0 ? 0 : v > hi ? hi : v; }
 // e^x für |x| <= 6, Fehler < 0,3 % (nur Gewichtsverhältnis der Schock-Propagation)
@@ -70,8 +75,11 @@ INL void contact(i32 i, i32 j, int count) {
     if (!type[j]) wet[i] = 1; if (!type[i]) wet[j] = 1;
   }
   u8 *rest = I.rest; int si = rest[i] >= REST, sj = rest[j] >= REST;
-  if (count && type[i] && type[j] && d2 < R * R * 1.2f && dy * dy > 0.25f * d2) {
-    if (dy > 0) { if (sj) I.gnd[i] |= 1; } else if (si) I.gnd[j] |= 1;
+  if (count && type[i] && type[j]) {
+    const f32 w = __builtin_fabsf(dx); u8 *g = I.gnd;
+    if (dy > -w && dy <= F.repose * w) g[i] |= dx > 0 ? RIGHT : LEFT;      // Nachbar stützt seitlich
+    if (-dy > -w && -dy <= F.repose * w) g[j] |= dx > 0 ? LEFT : RIGHT;
+    if (d2 < R * R * 1.2f && dy * dy > 0.25f * d2) { if (dy > 0) { if (sj) g[i] |= SUPP; } else if (si) g[j] |= SUPP; }
   }
   if (si && sj) return;
   if ((si || sj) && type[i] == type[j] && d2 < R * R * 1.8f) {   // auch ohne Berührung: ein wegfallendes Korn weckt seine Nachbarn
@@ -91,7 +99,7 @@ INL void contact(i32 i, i32 j, int count) {
   }
   f32 iw = 1 / (wi + wj); wi *= iw; wj *= iw;
   x[i] -= nx * pen * wi; y[i] -= ny * pen * wi; x[j] += nx * pen * wj; y[j] += ny * pen * wj;
-  if (type[i] && type[j] && I.fric) {
+  if (type[i] && type[j] && I.fric && !((I.gnd[i] | I.gnd[j]) & LOOSE)) {
     f32 wetF = (wet[i] || wet[j]) ? F.wetFriction : 1, muS = F.muS * wetF, muK = F.muK * wetF;
     f32 rx = (x[i] - I.px[i]) - (x[j] - I.px[j]), ry = (y[i] - I.py[i]) - (y[j] - I.py[j]);
     f32 dt = ry * nx - rx * ny, adt = __builtin_fabsf(dt);
@@ -278,10 +286,13 @@ static void collide(i32 a, i32 e) {
       const i32 s = I.sgIdx[k]; const f32 ax = I.segAx[s], ay = I.segAy[s], abx = I.segBx[s] - ax, aby = I.segBy[s] - ay, l2 = abx * abx + aby * aby;
       f32 t = l2 > 0 ? ((x[i] - ax) * abx + (y[i] - ay) * aby) / l2 : 0; t = t < 0 ? 0 : t > 1 ? 1 : t;
       const f32 dx = x[i] - ax - t * abx, dy = y[i] - ay - t * aby, R = I.segR[s] + I.r[i], d2 = dx * dx + dy * dy;
+      if (d2 < (R + 2 * I.r[i]) * (R + 2 * I.r[i])) {   // Wand in der Nähe stützt seitlich, flacher Boden trägt
+        if (dx * dx > 0.1f * d2) I.gnd[i] |= dx > 0 ? LEFT : RIGHT;
+        if (d2 < R * R && dy < 0 && dy * dy > 0.67f * d2) I.gnd[i] |= FLOOR;
+      }
       if (d2 >= R * R) continue;
       const f32 d = __builtin_sqrtf(d2); f32 nx, ny;
       if (d < 1e-6f) { const f32 l = l2 > 0 ? __builtin_sqrtf(l2) : 1; nx = -aby / l; ny = abx / l; } else { nx = dx / d; ny = dy / d; }
-      if (ny < -0.82f) I.gnd[i] |= 2;
       const f32 pen = R - d; x[i] += nx * pen; y[i] += ny * pen;
       if (mu > 0) {
         const f32 dt = (y[i] - py[i]) * nx - (x[i] - px[i]) * ny, adt = __builtin_fabsf(dt), corr = adt <= mu * pen ? dt : dt * mu * pen / adt;
@@ -315,9 +326,10 @@ static void velocity(i32 a, i32 e) {   // Geschwindigkeit aus Positionen; Summen
 static void settle(i32 a, i32 e) {     // einmal je Bild
   for (i32 i = a; i < e; i++) {
     if (!I.type[i]) continue;
-    if (I.rest[i] >= REST) { if (!I.gnd[i]) I.rest[i] = 0; continue; }
+    if (I.rest[i] >= REST) { if (!CARRIED(I.gnd[i])) I.rest[i] = 0; else continue; }
+    if (STEEP(I.gnd[i]) && I.nc[i] >= 2) I.gnd[i] |= LOOSE; else I.gnd[i] &= ~LOOSE;
     const f32 dx = I.x[i] - I.ax[i], dy = I.y[i] - I.ay[i];
-    if (I.nc[i] >= 2 && dx * dx + dy * dy < F.creep * F.creep) { if (I.rest[i] < REST - 1 || I.gnd[i]) I.rest[i]++; }
+    if (I.nc[i] >= 2 && dx * dx + dy * dy < F.creep * F.creep) { if (I.rest[i] < REST - 1 || CARRIED(I.gnd[i])) I.rest[i]++; }
     else { I.ax[i] = I.x[i]; I.ay[i] = I.y[i]; I.rest[i] = 0; }
   }
 }
@@ -415,6 +427,6 @@ EXP(integrateAll) void integrateAll(void) { run(P_INT, 0, CHUNKS); }
 EXP(collideVel) void collideVel(void) { run(P_COLLVEL, 0, CHUNKS); }
 EXP(resetContacts) void resetContacts(void) { __builtin_memset(I.nc, 0, I.n); __builtin_memset(I.wet, 0, I.n);
   // Bodenkontakt eingerasteter Körner bleibt gültig (sie prüfen keine Striche; ändern sich Striche, weckt JS alle)
-  for (i32 i = 0; i < I.n; i++) I.gnd[i] = I.rest[i] >= REST ? I.gnd[i] & 2 : 0;
+  for (i32 i = 0; i < I.n; i++) I.gnd[i] &= I.rest[i] >= REST ? FLOOR : LOOSE;
 }
 EXP(settleAll) void settleAll(void) { if (I.nSand) run(P_SETTLE, 0, CHUNKS); }
