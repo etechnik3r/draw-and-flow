@@ -703,7 +703,7 @@ const SCENES = [
     const yb = H - 14;   // Auffangbecken mit hohen Wänden: Überlauf-Strahlen fliegen seitlich weit
     sim.addStroke([[W * 0.02, top + 10], [W * 0.02, yb], [W * 0.98, yb], [W * 0.98, y0 + step]]);
     return { name: 'Kaskade', desc: 'Jede Stufe füllt sich und läuft über die niedrigere Kante in die nächste.',
-      rain: false, emitters: [{ x: a0 + cw * 0.5, y: Math.max(top + 8, y0 - hgt - 50), mat: 0, rate: 400 * sim.perArea, total: Math.round(W * 0.96 * (yb - (y0 + (n - 1) * step) - 30) / sim.waterArea), vx: 0, vy: 400, spread: Math.min(45, cw * 0.3) }] };
+      rain: false, emitters: [{ x: a0 + cw * 0.5, y: Math.max(top + 8, y0 - hgt - 50), mat: 0, rate: 240 * sim.perArea, total: Math.round(W * 0.96 * (yb - (y0 + (n - 1) * step) - 30) / sim.waterArea), vx: 0, vy: 400, spread: Math.min(45, cw * 0.3) }] };
   },
 
   // 2) Trichter-Vergleich: Wasser (links) und Sand (rechts) durch die gleiche Engstelle
