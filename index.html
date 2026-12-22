@@ -142,7 +142,7 @@
     <span class="seg" id="grain"><button data-v="1">normal</button><button data-v="0.7">fein</button><button data-v="0.5">sehr fein</button></span></div>
   <div class="hint">Feiner = zwei- bzw. viermal so viele Tropfen und Körner auf gleicher Fläche, kostet mehr Rechenzeit. Startet die Demo neu. Aufgaben laufen immer mit „normal“.</div>
   <div class="row"><label for="auto">Auto-Leistung</label><input id="auto" type="checkbox"></div>
-  <div class="hint">Wie viele hineinpassen, hängt von der Körnung ab: Für mehrere Hunderttausend „fein“ oder „sehr fein“ wählen. Ruckelt die Simulation, wird das Budget automatisch unter das Maximum gesenkt. <span id="budget"></span></div>
+  <div class="hint">Das ist die Obergrenze, nicht die aktuelle Menge: Demos bringen nur so viel mit, wie in ihre Behälter passt. Mehr kommt durch Regen, Schütten oder „Welt mit Maximum füllen“ (unten). Für mehrere Hunderttausend Körnung „fein“ oder „sehr fein“ wählen. Auto-Leistung hält den Nachschub an, sobald es ruckelt. <span id="budget"></span></div>
 
   <h3>Wasser</h3>
   <div class="row"><label for="damp">Dämpfung</label><output id="dampv"></output></div>
@@ -167,6 +167,7 @@
   <div class="row"><label for="hudOn">Statistik einblenden</label><input id="hudOn" type="checkbox"></div>
   <div class="row"><label for="dbg">Debug (freie Tropfen markieren)</label><input id="dbg" type="checkbox"></div>
   <div class="btns">
+    <button class="btn" id="fillMax">Welt mit Maximum füllen</button>
     <button class="btn" id="clearP">Partikel leeren</button>
     <button class="btn" id="reset">Alles löschen</button>
     <button class="btn" id="defaults">Standardwerte</button>
@@ -338,7 +339,7 @@ function createSim(W, H) {
     k = 0;
     for (let c = 0; c < cells.length; c++) { sgStart[c] = k; for (const s of cells[c]) if (k < MAXIDX) sgIdx[k++] = s; }
     sgStart[cells.length] = k;
-    shelterDirty = true;
+    shelterDirty = true; S.rev = (S.rev || 0) + 1;
   }
   function sgc(v) { return Math.max(0, Math.min(sgCols - 1, Math.floor((v + MARGIN) / SCELL))); }
   function sgr(v) { return Math.max(0, Math.min(sgRows - 1, Math.floor((v + MARGIN) / SCELL))); }
@@ -1092,6 +1093,17 @@ if (typeof module !== 'undefined') module.exports = { CORE, initCore, createSim,
   const sheet = $('sheet');
   $('gear').onclick = () => { const o = !sheet.classList.contains('open'); sheet.classList.toggle('open', o); $('gear').classList.toggle('on', o); };
   $('close').onclick = () => { sheet.classList.remove('open'); $('gear').classList.remove('on'); };
+  $('fillMax').onclick = () => {   // großes Becken über die ganze Welt: links Wasser (3/4), rechts Sand
+    resetAll(); endScene(); sim.maxP = set.maxP; sheet.classList.remove('open'); $('gear').classList.remove('on');
+    const y0 = WH * 0.12, yb = WH - 20, g = sim.grain;
+    sim.addStroke([[20, y0], [20, yb], [WW - 20, yb], [WW - 20, y0]]);
+    const N = Math.min(set.maxP, sim.capacity), aW = 41.5 * g * g, aS = 35.5 * g * g, w = WW - 60, h = yb - y0 - 20;
+    const f = Math.min(1, N * (0.75 * aW + 0.25 * aS) / (w * h)), xs = 30 + w * 0.75 * aW / (0.75 * aW + 0.25 * aS), yt = yb - 10 - h * f;
+    sim.fillPoly(1, [[xs, yt], [WW - 30, yt], [WW - 30, yb - 8], [xs, yb - 8]], Math.round(N * 0.25));
+    sim.fillPoly(0, [[30, yt - 8], [xs - 4, yt - 8], [xs - 4, yb - 8], [30, yb - 8]], N - sim.n);
+    setRain(false); view.z = minZ(); clampView();
+    toast(`<b>${sim.n.toLocaleString('de-DE')} Partikel</b><small>${sim.n < N * 0.97 ? 'Mehr passen bei dieser Körnung nicht in die Welt.' : 'Maximum erreicht.'}</small>`, 5000);
+  };
   $('clearP').onclick = () => { sim.setGrain(set.grain); endScene(); };
   $('reset').onclick = () => { resetAll(); endScene(); };
   function resetAll() { sim.setGrain(set.grain); sim.balls = []; sim.swapStrokes(sim.strokes.map(s => s.id), []); undo.length = 0; scene = null; }
@@ -1106,7 +1118,7 @@ if (typeof module !== 'undefined') module.exports = { CORE, initCore, createSim,
   // ---------- Demo-Szenen und Aufgaben ----------
   // Beide werden im HOME-Bereich aufgebaut: ein Stellvertreter-Objekt (erbt von sim) verschiebt alle Koordinaten.
   const TASK_INFO = TASKS.map(f => { const m = f({ waterArea: 44, addStroke() { }, addBall() { } }, 400, 800, 44); return { name: m.name, desc: m.desc }; });
-  let sceneIdx = -1, scene = null, perP = 0;   // perP: gemessene Rechenzeit je Partikel und Schritt [ms]
+  let sceneIdx = -1, scene = null;
   function build(fn, taskIdx) {
     resetAll(); if (taskIdx >= 0) sim.setGrain(1);   // Aufgaben sind auf Körnung 1 abgestimmt
     const ox = HOME.x, oy = HOME.y, off = pts => pts.map(q => [q[0] + ox, q[1] + oy]);
@@ -1125,8 +1137,7 @@ if (typeof module !== 'undefined') module.exports = { CORE, initCore, createSim,
       spawnBall(X, Y, R, d) { const b = sim.addBall(X + ox, Y + oy, R, d); b.fixed = true; st.ball = b; return b; },
       removeBall(b) { sim.balls = sim.balls.filter(o => o !== b); if (st.ball === b) st.ball = null; },
     };
-    // Budget für die Füllung aus der bisher gemessenen Rechenzeit je Partikel schätzen
-    if (set.auto) sim.maxP = perP > 0 ? clamp(Math.round(12 / perP), 5000, set.maxP) : set.maxP;
+    sim.maxP = set.maxP;
     if (m.fill) m.fill(st);
     if (taskIdx < 0) {   // Demo: alles darf radiert und rückgängig gemacht werden
       for (const s of sim.strokes) undo.push({ t: 's', id: s.id });
@@ -1365,7 +1376,9 @@ if (typeof module !== 'undefined') module.exports = { CORE, initCore, createSim,
       rainAcc = Math.min(rainAcc + set.rate * clamp((x1 - x0) / W0, 0.3, 2) * dt, (x1 - x0) * 3 / sim.waterArea);
       while (rainAcc >= 1) {
         rainAcc -= 1;
-        sim.addParticle(set.mat, x0 + Math.random() * (x1 - x0), -4 - Math.random() * 16, sim.windNow * sim.PPM * 0.5, 300 + Math.random() * 100);
+        // am oberen Rand des Bildausschnitts, damit der Knopf sofort wirkt; belegte Stellen (Striche, Wasser) auslassen
+        const X = x0 + Math.random() * (x1 - x0), Y = Math.max(0, view.y) - 4 - Math.random() * 16;
+        if (Y < 0 || sim.isFree(X, Y, 3 * sim.grain)) sim.addParticle(set.mat, X, Y, sim.windNow * sim.PPM * 0.5, 500 + Math.random() * 100);
       }
     }
     if (ui.tool === 'pour' && pointer.down) {
@@ -1388,7 +1401,7 @@ if (typeof module !== 'undefined') module.exports = { CORE, initCore, createSim,
   // 3. szene: Landschaft im Hintergrund, davor beleuchtete Sandkörner
   // 4. bild:  Wasser dort, wo die Dichte über WASSER liegt; Normale aus dem Gefälle der Dichte -> Brechung, Glanz, Gischt
   let realInfo = 'kein WebGL2';
-  function makeReal(gl, canvas) {
+  function makeReal(gl, canvas, vbo) {
     const target = (fmt, type) => ({ tex: gl.createTexture(), fb: gl.createFramebuffer(), w: 0, h: 0, fmt, type });
     const fit = (t, w, h) => {
       if (t.w === w && t.h === h) return true; t.w = w; t.h = h;
@@ -1414,103 +1427,158 @@ if (typeof module !== 'undefined') module.exports = { CORE, initCore, createSim,
         return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), f.x), f.y); }
       float fbm(vec2 p) { return .5 * noise(p) + .27 * noise(p * 2.03 + 7.1) + .15 * noise(p * 4.1 + 3.7) + .08 * noise(p * 8.3 + 1.9); }
     `;
+    // Überall textureLod: texture() mit Ableitungen in Schleifen/Verzweigungen lehnt der D3D-Übersetzer (Windows) ab.
     const QUAD = 'out vec2 uv; void main() { vec2 c = vec2(gl_VertexID & 1, gl_VertexID >> 1); uv = c; gl_Position = vec4(c * 2. - 1., 0., 1.); }';
-    const SPRITE = `layout(location=0) in vec4 p; uniform vec4 view; uniform vec2 size;
+    const SPRITE = `layout(location=0) in vec4 p; layout(location=1) in vec2 vel; uniform vec4 view; uniform vec2 size;
       vec4 place(vec2 q) { vec2 s = ((p.xy - view.xy) * view.z + q) / size * 2. - 1.; return vec4(s.x, -s.y, 0., 1.); }
       vec2 corner() { return vec2(gl_VertexID & 1, gl_VertexID >> 1) * 2. - 1.; }`;
     const make = (vs, fs) => {
       const pr = gl.createProgram();
-      for (const [t, src] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) { const o = gl.createShader(t); gl.shaderSource(o, HEAD + src); gl.compileShader(o); gl.attachShader(pr, o); if (!gl.getShaderParameter(o, gl.COMPILE_STATUS)) { realInfo = 'Shader: ' + String(gl.getShaderInfoLog(o)).slice(0, 160); console.warn(realInfo); } }
-      gl.linkProgram(pr); if (!gl.getProgramParameter(pr, gl.LINK_STATUS)) { console.warn(gl.getProgramInfoLog(pr)); return null; }
+      for (const [t, src] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) { const o = gl.createShader(t); gl.shaderSource(o, HEAD + src); gl.compileShader(o); gl.attachShader(pr, o); if (!gl.getShaderParameter(o, gl.COMPILE_STATUS)) { realInfo = 'Shader: ' + String(gl.getShaderInfoLog(o)).slice(0, 200); console.warn(realInfo); } }
+      gl.linkProgram(pr); if (!gl.getProgramParameter(pr, gl.LINK_STATUS)) { if (!realInfo.startsWith('Shader')) realInfo = 'Shader: ' + String(gl.getProgramInfoLog(pr)).slice(0, 200); console.warn(realInfo); return null; }
       const u = {}; for (let i = gl.getProgramParameter(pr, gl.ACTIVE_UNIFORMS) - 1; i >= 0; i--) { const n = gl.getActiveUniform(pr, i).name; u[n] = gl.getUniformLocation(pr, n); }
       return { pr, u };
     };
     const field = make(`${SPRITE} out vec2 q; flat out vec4 c;
       void main() {
-        // Tropfen im Verbund: breiter Fleck, damit eine glatte Fläche entsteht; freie Tropfen: schmal, damit sie rund bleiben
-        bool sand = p.w >= 1000.; float spray = sand ? 0. : floor(p.w) / 100., R = p.z * (sand ? 3. : mix(4.8, 2.7, spray)) * view.z, D = max(R, 1.5); q = corner();
-        float a = R * R / (D * D);
-        c = sand ? vec4(0, 0, a, 0) : vec4(1., fract(p.w), 0., spray) * a * (1. + .7 * spray); gl_Position = place(q * D);
-      }`, 'in vec2 q; flat in vec4 c; out vec4 o; void main() { float k = 1. - dot(q, q); if (k <= 0.) discard; o = c * k * k / GAIN; }');
+        // Tropfen im Verbund: breiter Fleck, damit eine glatte Fläche entsteht; freie Tropfen: schmal und in
+        // Flugrichtung gestreckt (Bewegungsunschärfe), damit Strahlen als Wasserfäden erscheinen statt als Perlen
+        bool sand = p.w >= 1000.; float spray = sand ? 0. : floor(p.w) / 100., R = p.z * (sand ? 3.4 : mix(5.2, 2.6, spray)) * view.z, D = max(R, 1.5);
+        q = corner(); float a = R * R / (D * D), v = length(vel), st = 1. + spray * spray * min(v / 260., 3.2);
+        vec2 d = v > 1. ? vel / v : vec2(0, 1);
+        c = sand ? vec4(0, 0, a, 0) : vec4(1., fract(p.w), 0., spray) * a * (1. + .8 * spray);
+        gl_Position = place((d * q.x * st + vec2(-d.y, d.x) * q.y / sqrt(sqrt(st))) * D);
+      }`, 'in vec2 q; flat in vec4 c; out vec4 o; void main() { float k = max(0., 1. - dot(q, q)); o = c * k * k / GAIN; }');
     const light = make(QUAD, `${LIB} in vec2 uv; uniform sampler2D F; out vec4 o;
       void main() {
         float s = 4., w = 0., g = 0.; vec2 q = uv, d = vec2(0., 1.) * view.z / size;
         for (int i = 0; i < 28; i++) {
-          vec4 f = (texture(F, q) * GAIN); if (q.y > 1. || q.x < 0.) break;
+          vec4 f = textureLod(F, q, 0.) * GAIN * step(q.y, 1.);
           w += s * smoothstep(.7, 2., f.r); g += s * smoothstep(.5, 1.6, f.b); q += d * s; s *= 1.17;
         }
-        o = vec4(exp(-w / 420.), exp(-g / 45.), exp(-w / 90.), 1.);
+        o = vec4(exp(-w / 520.), exp(-g / 60.), exp(-w / 110.), 1.);
       }`);
-    const back = make(QUAD, `${LIB} in vec2 uv; uniform sampler2D F, L; out vec4 o;
+    // Rückwand aus Putz mit weichem Fensterlicht, samt Schatten der Striche: ändert sich nur mit Ansicht oder Strichen
+    const wall = make(QUAD, `${LIB} in vec2 uv; uniform sampler2D M; out vec4 o;
+      mat2 rot = mat2(.8, .6, -.6, .8);
+      float relief(vec2 w) { vec2 a = rot * w; return fbm(a / 90.) * .5 + fbm(rot * a / 26. + 3.) * .3 + fbm(a / 7. + 9.) * .2; }
       void main() {
-        vec2 w = vec2(uv.x, 1. - uv.y) * size / view.z + view.xy; float h = 1. - w.y / world.y, u = w.x / 1000.;
-        vec3 c = mix(vec3(.86, .91, .92), vec3(.35, .58, .82), smoothstep(.12, 1., h));
-        float cl = smoothstep(.48, .78, fbm(vec2(u * 1.5 + time * .004, h * 5.)) ); c = mix(c, vec3(.97), cl * .65 * smoothstep(.15, .5, h));
-        float h1 = .27 + .06 * sin(u * 2.1 + 1.) + .03 * sin(u * 5.3), h2 = .17 + .045 * sin(u * 2.9 + 4.) + .02 * sin(u * 7.7 + 2.), h3 = .075 + .025 * sin(u * 4.1);
-        c = mix(c, vec3(.60, .73, .77), smoothstep(.012, -.012, h - h1));
-        c = mix(c, vec3(.50, .64, .55) * (.92 + .16 * fbm(w / 60.)), smoothstep(.010, -.010, h - h2));
-        c = mix(c, vec3(.42, .55, .36) * (.85 + .3 * fbm(w / 25.)), smoothstep(.008, -.008, h - h3));
-        if (w.x < 0. || w.x > world.x || w.y < 0. || w.y > world.y) c *= .45;
-        float s = (texture(F, uv) * GAIN).b;                                           // dunkler Grund zwischen den Körnern
-        c = mix(c, vec3(.62, .48, .31) * (.55 + .45 * texture(L, uv).g), smoothstep(.75, 1.25, s));
+        vec2 w = vec2(uv.x, 1. - uv.y) * size / view.z + view.xy, e = view.z / size;
+        float t = relief(w), gx = relief(w + vec2(2.5, 3.)) - t;
+        vec3 c = mix(vec3(.60, .575, .54), vec3(.72, .70, .66), fbm(rot * w / 260.)) * (1. + gx * .55) * (.988 + .024 * hash(floor(w * .9)));
+        vec2 l = (w - world * vec2(.42, .62)) / world.y; c *= mix(.50, 1.16, exp(-1.7 * dot(l, l)));
+        c *= 1. + .09 * smoothstep(.10, -.10, abs(fract((w.x + w.y * .55) / 900.) - .5) - .2);              // schräge Lichtbahnen
+        float sm = 0.;
+        for (int i = 0; i < 16; i++) { vec2 q = uv + (vec2(-15., 19.) + (vec2(float(i % 4), float(i / 4)) - 1.5) * 5.) * e; sm += textureLod(M, vec2(q.x, 1. - q.y), 0.).a; }
+        c *= 1. - .50 * sm / 16.;
+        if (w.x < 0. || w.x > world.x || w.y < 0. || w.y > world.y) c *= .4;
         o = vec4(c, 1.);
+      }`);
+    // Wand + Schatten von Wasser und Sand + dunkler Grund zwischen den Körnern
+    const back = make(QUAD, `${LIB} in vec2 uv; uniform sampler2D F, L, W; out vec4 o;
+      void main() {
+        vec2 e = view.z / size; vec3 c = textureLod(W, uv, 0.).rgb; float sw = 0., ss = 0.;
+        for (int i = 0; i < 9; i++) {
+          vec4 f = textureLod(F, uv + (vec2(-15., 19.) + (vec2(float(i % 3), float(i / 3)) - 1.) * 6.) * e, 0.) * GAIN; sw += smoothstep(.6, 2., f.r); ss += smoothstep(.5, 1.6, f.b);
+        }
+        c *= (1. - .20 * sw / 9.) * (1. - .50 * ss / 9.);
+        float s = textureLod(F, uv, 0.).b * GAIN;
+        o = vec4(mix(c, vec3(.66, .53, .36) * (.55 + .45 * textureLod(L, uv, 0.).g), smoothstep(.8, 1.3, s)), 1.);
       }`);
     const grain = make(`${SPRITE} uniform sampler2D F, L; out vec2 q; flat out float R, h, lit, wet; flat out vec2 slope;
       void main() {
-        q = vec2(0); R = 0.; h = lit = wet = 0.; slope = vec2(0); gl_Position = vec4(2., 2., 2., 1.); if (p.w < 1000.) return;
-        h = fract(p.w); R = p.z * 1.4 * view.z; vec2 c = corner(); q = c * (1. + 1. / R);
-        gl_Position = place(q * R); vec2 t = (p.xy - view.xy) * view.z / size; t.y = 1. - t.y;
-        vec4 f = (textureLod(F, t, 0.) * GAIN); vec2 e = 9. * view.z / size;
-        slope = vec2((textureLod(F, t - vec2(e.x, 0), 0.) * GAIN).b - (textureLod(F, t + vec2(e.x, 0), 0.) * GAIN).b, (textureLod(F, t - vec2(0, e.y), 0.) * GAIN).b - (textureLod(F, t + vec2(0, e.y), 0.) * GAIN).b) * .22;
-        lit = textureLod(L, t, 0.).g; wet = smoothstep(.3, 1.5, f.r);
+        bool on = p.w >= 1000.; h = fract(p.w); R = max(p.z * 1.45 * view.z, .8); vec2 c = corner(); q = c * (1. + 1. / R);
+        vec2 t = (p.xy - view.xy) * view.z / size; t.y = 1. - t.y; vec2 e = 13. * view.z / size;
+        vec4 f = textureLod(F, t, 0.) * GAIN;
+        slope = vec2(textureLod(F, t - vec2(e.x, 0), 0.).b - textureLod(F, t + vec2(e.x, 0), 0.).b, textureLod(F, t - vec2(0, e.y), 0.).b - textureLod(F, t + vec2(0, e.y), 0.).b) * GAIN * .30;
+        lit = textureLod(L, t, 0.).g; wet = smoothstep(.2, 1.3, f.r);
+        gl_Position = on ? place(q * R) : vec4(2., 2., 2., 1.);
       }`, `in vec2 q; flat in float R, h, lit, wet; flat in vec2 slope; out vec4 o;
+      float hash(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
       void main() {
-        float d = length(q), th = atan(q.y, q.x), a1 = fract(h * 91.7), a2 = fract(h * 517.3);
-        float rim = 1. - .10 * (1. + sin(3. * th + h * 60.)) - .05 * (1. + sin(5. * th + a1 * 40.));   // kantiger Umriss
-        float a = clamp((rim - d) * R + .5, 0., 1.); if (a <= 0.) discard;
-        vec3 c = mix(vec3(.84, .68, .45), vec3(.96, .85, .64), a1);
-        c = a2 < .025 ? vec3(.48, .38, .30) : a2 < .09 ? vec3(.78, .56, .38) : a2 > .94 ? vec3(.98, .95, .87) : c;
-        vec3 n = normalize(vec3(q.x * .8 + slope.x, -q.y * .8 + slope.y, .75));
-        float l = max(0., dot(n, normalize(vec3(-.45, .75, .6))));
-        c *= (.58 + .52 * l) * mix(.70, 1., lit) * mix(1., .58, wet);
-        c += vec3(1., .95, .85) * pow(l, 24.) * (.10 + .25 * wet) * step(.7, a1);                              // glitzernde Quarzflächen
+        float d = length(q), th = atan(q.y, q.x + 1e-5), a1 = fract(h * 91.7), a2 = fract(h * 517.3), near = smoothstep(3., 9., R);
+        float rim = 1. - .11 * (1. + sin(3. * th + h * 60.)) - .06 * (1. + sin(5. * th + a1 * 40.));   // kantiger Umriss
+        float a = clamp((mix(1., rim, near) - d) * R + .5, 0., 1.);
+        vec3 c = mix(vec3(.80, .66, .46), vec3(.93, .82, .62), a1), z = a2 < .04 ? vec3(.42, .34, .28) : a2 < .12 ? vec3(.74, .54, .38) : a2 > .94 ? vec3(.97, .95, .90) : c;
+        c = mix(c, z, mix(.45, 1., near));
+        // feine Körnung unterhalb der Partikelgröße: ein Partikel steht für viele echte Sandkörner
+        float sp = hash(floor(q * max(2., R * .8)) + h * 71.); c *= mix(.84, .93, near) + mix(.32, .14, near) * sp;
+        vec3 n = normalize(vec3(q.x * mix(.25, .8, near) + slope.x, -q.y * mix(.25, .8, near) + slope.y, .8));
+        float l = max(0., dot(n, normalize(vec3(-.5, .72, .55))));
+        c *= (.42 + .72 * l) * mix(.66, 1., lit) * mix(vec3(1.), vec3(.60, .55, .50), wet);
+        c += vec3(1., .96, .88) * pow(l, 26.) * (.05 + .30 * wet) * step(.6, sp);                        // Glitzern, vor allem nass
         o = vec4(c, 1.) * a;
       }`);
-    const final = make(QUAD, `${LIB} in vec2 uv; uniform sampler2D F, L, B; out vec4 o;
-      const float WASSER = .95;
-      float ridge(vec2 p) { float a = noise(p + time * .35), b = noise(p * 1.7 - time * .28 + 9.); return pow(1. - abs(a + b - 1.), 6.); }
+    const water = make(QUAD, `${LIB} in vec2 uv; uniform sampler2D F, L, B; out vec4 o;
+      const float LEVEL = .95;
+      vec4 fld(vec2 p) { return textureLod(F, p, 0.) * GAIN; }
+      float ridge(vec2 p) { float a = noise(p + time * .35), b = noise(p * 1.7 - time * .28 + 9.); return pow(1. - abs(a + b - 1.), 8.); }
+      // Umgebung, die sich spiegelt: heller Himmel mit Fensterkreuz oben, dunkler Raum unten
+      vec3 env(vec3 n) { vec3 r = reflect(vec3(0, 0, -1), n); float win = smoothstep(.25, .45, r.y) * smoothstep(.95, .75, abs(r.x + .15)) * (1. - .7 * smoothstep(.06, .03, abs(r.x + .15)));
+        return mix(vec3(.20, .22, .22), vec3(.80, .86, .90), smoothstep(-.4, .8, r.y)) + vec3(1.1, 1.05, .95) * win; }
       void main() {
-        vec4 f = (texture(F, uv) * GAIN); vec3 bg = texture(B, uv).rgb; vec4 li = texture(L, uv);
-        vec2 w = vec2(uv.x, 1. - uv.y) * size / view.z + view.xy;
-        float aa = max(fwidth(f.r), .04), cov = smoothstep(WASSER - aa, WASSER + aa, f.r);
-        if (cov <= 0.) { o = vec4(bg, 1.); return; }
-        vec2 e = 3.5 * view.z / size;
-        vec2 g = vec2((texture(F, uv + vec2(e.x, 0)) * GAIN).r - (texture(F, uv - vec2(e.x, 0)) * GAIN).r, (texture(F, uv + vec2(0, e.y)) * GAIN).r - (texture(F, uv - vec2(0, e.y)) * GAIN).r);
-        float edge = 1. - smoothstep(1.0, 3.0, f.r);                            // 1 am Rand, 0 im Innern
-        vec2 wave = vec2(noise(w / 38. + time * .5), noise(w / 38. + 40. - time * .45)) - .5;
-        vec3 n = normalize(vec3(-g * edge * .75 + wave * .16, .8));
-        vec3 b = texture(B, uv - n.xy * 26. * view.z / size).rgb;              // Brechung
-        float sand = smoothstep(.9, 2., f.b), deep = 1. - li.r;
-        vec3 T = exp(-vec3(2.3, .62, .36) * (.28 + 1.5 * deep) * (1. - .55 * edge));   // Rot wird zuerst verschluckt
-        vec3 c = b * T + vec3(.02, .20, .27) * (1. - T.r) * (.35 + .65 * li.r);
-        c += vec3(.75, .95, 1.) * ridge(w / 24.) * .10 * li.b * (1. - edge);      // Lichtnetze nahe der Oberfläche
-        float up = clamp(n.y, 0., 1.);
-        c = mix(c, vec3(.88, .95, 1.), edge * up * .5);                        // Himmel spiegelt sich in der Oberfläche
-        c += vec3(1.) * pow(max(0., dot(n, normalize(vec3(-.4, .75, .75)))), 60.) * edge * .55;
-        c *= 1. - .25 * edge * clamp(-n.y, 0., 1.);
-        float v = f.g / max(f.r, .01), spray = f.a / max(f.r, .01);
-        float foam = smoothstep(.30, .85, v) * (.25 + .75 * edge) * (.55 + .7 * noise(w / 5. + time)) + .06 * spray * edge;
-        c = mix(c, vec3(.93, .97, .99), clamp(foam, 0., .8));
-        c = mix(c, bg * vec3(.80, .88, .92), sand * .85);                      // Porenwasser: Sand bleibt sichtbar, nur nass
-        o = vec4(mix(bg, c, cov), 1.);
+        vec4 f = fld(uv), li = textureLod(L, uv, 0.); vec3 bg = textureLod(B, uv, 0.).rgb;
+        vec2 px = view.z / size, w = vec2(uv.x, 1. - uv.y) * size / view.z + view.xy;
+        if (f.r < .25) { o = vec4(bg * bg * (3. - 2. * bg) * .35 + bg * .65, 1.); return; }
+        vec2 g = vec2(0); float m = 0.;                                                     // Gefälle über zwei Abstände gemittelt: ruhige Oberfläche
+        for (int i = 1; i <= 2; i++) { vec2 e = px * (float(i) * 3.2);
+          float a = fld(uv + vec2(e.x, 0)).r, b = fld(uv - vec2(e.x, 0)).r, c = fld(uv + vec2(0, e.y)).r, d = fld(uv - vec2(0, e.y)).r;
+          g += vec2(a - b, c - d) / float(i); m += a + b + c + d; }
+        float dens = mix(f.r, m / 8., .45), v = f.g / max(f.r, .01), spray = clamp(f.a / max(f.r, .01), 0., 1.);
+        dens = mix(dens, f.r, spray);
+        float aa = clamp(length(g) / 9. / max(view.z, .3), .05, .35), cov = smoothstep(LEVEL - aa, LEVEL + aa, dens);
+        float body = smoothstep(1.2, 4.2, dens), edge = 1. - body;                           // 0 am Rand, 1 im Innern
+        vec2 wave = vec2(noise(w / 46. + time * .45), noise(w / 46. + 40. - time * .4)) - .5 + .4 * (vec2(noise(w / 15. - time * .8), noise(w / 15. + 21. + time * .7)) - .5);
+        vec3 n = normalize(vec3(-g * edge * .42 + wave * (.10 + .5 * v), .75));
+        vec2 off = n.xy * mix(12., 34., body) * px;
+        vec3 b = vec3(textureLod(B, uv - off * .94, 0.).r, textureLod(B, uv - off, 0.).g, textureLod(B, uv - off * 1.06, 0.).b);   // Brechung mit leichter Farbzerlegung
+        float sand = smoothstep(.9, 2., f.b), deep = 1. - li.r, thick = body * (.30 + 1.35 * deep) + .06;
+        vec3 T = exp(-vec3(1.55, .42, .30) * thick);                                         // Rot wird zuerst verschluckt
+        vec3 c = b * T * 1.04 + vec3(.03, .16, .21) * (1. - T.r) * (.35 + .65 * li.r);
+        c += vec3(.95, 1., .92) * (ridge(w / 27.) * .16 + ridge(w / 11. + 5.) * .06) * li.b * body;   // Lichtnetze nahe der Oberfläche
+        float shaft = noise(vec2((w.x + w.y * .35) / 55. + time * .05, time * .08)); c += vec3(.55, .75, .72) * shaft * shaft * .13 * li.r * body;   // Lichtstrahlen
+        float fres = .03 + .75 * pow(1. - n.z, 2.2);
+        c = mix(c, env(n), clamp(fres, 0., .8));
+        c += vec3(1., .98, .92) * pow(max(0., dot(n, normalize(vec3(-.42, .70, .70)))), 90.) * edge * .8;
+        c = mix(c, vec3(.93, .97, .98), smoothstep(.55, 0., abs(dens - LEVEL - .55)) * clamp(g.y * -.25, 0., .42) * (1. - spray));   // helle Wasserlinie
+        c *= 1. - .35 * smoothstep(.8, 0., dens - LEVEL) * clamp(g.y * .3, 0., 1.);                                          // dunkler Rand unten
+        // Gischt: Blasen aus feinem Rauschen, wo Wasser schnell und aufgerissen ist
+        float bub = fbm(w / 4.5 + vec2(0., -time * 2.)), foam = smoothstep(.34, .95, v + .30 * edge * v) * smoothstep(.30, .62, bub + .35 * v);
+        c = mix(c, vec3(.90, .94, .95) * (.72 + .28 * li.b), clamp(foam, 0., .82) * mix(1., .45, spray));
+        c = mix(c, bg * vec3(.84, .90, .92), sand * .88);                                     // Porenwasser: Sand bleibt sichtbar, nur nass
+        c = mix(bg, c, cov);
+        o = vec4(c * c * (3. - 2. * c) * .35 + c * .65, 1.);                                  // etwas mehr Kontrast
       }`);
-    if (!field || !light || !back || !grain || !final) return null;
-    const tL = target(gl.RGBA8, gl.UNSIGNED_BYTE), tB = target(gl.RGBA8, gl.UNSIGNED_BYTE);
-    const vaoQuad = gl.createVertexArray();   // Vollbild-Rechteck ohne Attribute
+    if (!field || !light || !wall || !back || !grain || !water) return null;
+    const tL = target(gl.RGBA8, gl.UNSIGNED_BYTE), tB = target(gl.RGBA8, gl.UNSIGNED_BYTE), tW = target(gl.RGBA8, gl.UNSIGNED_BYTE);
+    // Strichmaske für die Schatten an der Wand, nur bei Änderungen neu gezeichnet
+    const mk = document.createElement('canvas'), mc = mk.getContext('2d'), mTex = gl.createTexture(); let mKey = '';
+    const tM = { tex: mTex };
+    function mask(sim, view, W2, H2) {
+      const key = [sim.rev, view.x, view.y, view.z, canvas.width, canvas.height].join(); if (key === mKey) return false; mKey = key;
+      if (mk.width !== W2 || mk.height !== H2) { mk.width = W2; mk.height = H2; }
+      const k = view.z * W2 / (canvas.width / DPR); mc.setTransform(1, 0, 0, 1, 0, 0); mc.clearRect(0, 0, W2, H2); mc.setTransform(k, 0, 0, k, -view.x * k, -view.y * k);
+      mc.lineCap = mc.lineJoin = 'round'; mc.strokeStyle = '#fff';
+      for (const s of sim.strokes) { mc.lineWidth = s.rad * 2; mc.beginPath(); s.pts.forEach((q, i) => i ? mc.lineTo(q[0], q[1]) : mc.moveTo(q[0], q[1])); mc.stroke(); }
+      gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, mTex); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, mk);
+      for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
+      return true;
+    }
+    const vaoQuad = gl.createVertexArray(), vaoP = gl.createVertexArray(), vb = gl.createBuffer(); let vel = new Float32Array(0);
+    gl.bindVertexArray(vaoP);
+    gl.bindBuffer(gl.ARRAY_BUFFER, vbo); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 0, 0); gl.vertexAttribDivisor(0, 1);
+    gl.bindBuffer(gl.ARRAY_BUFFER, vb); gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 0, 0); gl.vertexAttribDivisor(1, 1);
+    gl.bindVertexArray(null); gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
     return {
-      draw(n, view, DPR, WW, WH) {
+      draw(n, view, DPR, WW, WH, sim) {
         const cw = canvas.width, ch = canvas.height, k = 0.75 / DPR;   // Dichtefeld: 0,75 Punkte je CSS-Pixel, unabhängig von DPR
-        fit(tF, Math.max(1, Math.round(cw * k)), Math.max(1, Math.round(ch * k))); fit(tL, Math.max(1, Math.round(cw * k / 5)), Math.max(1, Math.round(ch * k / 5))); fit(tB, cw, ch);
+        fit(tF, Math.max(1, Math.round(cw * k)), Math.max(1, Math.round(ch * k))); fit(tL, Math.max(1, Math.round(cw * k / 5)), Math.max(1, Math.round(ch * k / 5))); fit(tB, cw, ch); fit(tW, cw, ch);
+        const newWall = mask(sim, view, Math.max(1, Math.round(cw * 0.5 / DPR)), Math.max(1, Math.round(ch * 0.5 / DPR)));
+        gl.bindBuffer(gl.ARRAY_BUFFER, vb);
+        if (vel.length < n * 2) { vel = new Float32Array(Math.ceil(n * 1.5) * 2); gl.bufferData(gl.ARRAY_BUFFER, vel.byteLength, gl.DYNAMIC_DRAW); }
+        for (let i = 0, { vx, vy } = sim.p; i < n; i++) { vel[2 * i] = vx[i]; vel[2 * i + 1] = vy[i]; }
+        if (n) gl.bufferSubData(gl.ARRAY_BUFFER, 0, vel, 0, n * 2);
+        gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
         const pass = (p, t, scale) => {
           gl.bindFramebuffer(gl.FRAMEBUFFER, t ? t.fb : null); const w = t ? t.w : cw, h = t ? t.h : ch; gl.viewport(0, 0, w, h);
           gl.useProgram(p.pr); const u = p.u;
@@ -1518,18 +1586,20 @@ if (typeof module !== 'undefined') module.exports = { CORE, initCore, createSim,
           if (u.size) gl.uniform2f(u.size, cw * scale, ch * scale);
           if (u.world) gl.uniform2f(u.world, WW, WH);
           if (u.time) gl.uniform1f(u.time, performance.now() / 1000 % 3600);
-          [['F', tF], ['L', tL], ['B', tB]].forEach(([name, t], i) => { if (u[name]) { gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, t.tex); gl.uniform1i(u[name], i); } });
+          [['F', tF], ['L', tL], ['B', tB], ['M', tM], ['W', tW]].forEach(([name, t], i) => { if (u[name]) { gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, t.tex); gl.uniform1i(u[name], i); } });
         };
-        const quad = () => { gl.bindVertexArray(vaoQuad); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); gl.bindVertexArray(null); };
-        for (let i = 0; i < 3; i++) { gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, null); }
-        pass(field, tF, k); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT); gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE);
-        if (n) gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, n);
+        const quad = () => { gl.bindVertexArray(vaoQuad); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); };
+        const dots = () => { if (!n) return; gl.bindVertexArray(vaoP); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, n); };
+        for (let i = 0; i < 5; i++) { gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, null); }
+        pass(field, tF, k); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT); gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE); dots();
         gl.disable(gl.BLEND);
         pass(light, tL, 1); quad();
+        if (newWall) { pass(wall, tW, 1); quad(); }
         pass(back, tB, 1); quad();
         gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-        pass(grain, tB, 1); if (n) gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, n);
-        gl.disable(gl.BLEND); pass(final, null, 1); quad();
+        pass(grain, tB, 1); dots();
+        gl.disable(gl.BLEND); pass(water, null, 1); quad();
+        gl.bindVertexArray(null);
       },
     };
   }
@@ -1560,10 +1630,10 @@ if (typeof module !== 'undefined') module.exports = { CORE, initCore, createSim,
     gl.useProgram(pr);
     const u = n => gl.getUniformLocation(pr, n), uView = u('view'), uSize = u('size'), uMode = u('mode');
     gl.uniform3fv(u('sand'), sandCols.flatMap(c => [1, 3, 5].map(i => parseInt(c.slice(i, i + 2), 16) / 255)));
-    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+    const vbo = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
     gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 0, 0); gl.vertexAttribDivisor(0, 1);
     gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-    const real = makeReal(gl, glCv);
+    const real = makeReal(gl, glCv, vbo); gl.bindVertexArray(null); gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
     let data = new Float32Array(0), lost = false;
     glCv.addEventListener('webglcontextlost', () => { lost = true; });   // render() zeichnet dann mit Canvas-Pfaden weiter
     const paint = () => {
@@ -1574,10 +1644,10 @@ if (typeof module !== 'undefined') module.exports = { CORE, initCore, createSim,
         const { vx, vy, rho } = sim.p;
         for (let i = 0, k = 0; i < n; i++, k += 4) {
           data[k] = x[i]; data[k + 1] = y[i]; data[k + 2] = r[i];
-          data[k + 3] = type[i] ? 1000 + shade[i] * 0.99 : Math.min(0.99, Math.sqrt(vx[i] * vx[i] + vy[i] * vy[i]) / 1500) + Math.round(100 * clamp(1.4 - rho[i] * 1.6, 0, 1));
+          data[k + 3] = type[i] ? 1000 + shade[i] * 0.99 : Math.min(0.99, Math.sqrt(vx[i] * vx[i] + vy[i] * vy[i]) / 1500) + Math.round(100 * clamp(1.2 - rho[i] * 2.2, 0, 1));
         }
         if (n) gl.bufferSubData(gl.ARRAY_BUFFER, 0, data, 0, n * 4);
-        real.draw(n, view, DPR, WW, WH);
+        real.draw(n, view, DPR, WW, WH, sim);
         return true;
       }
       gl.useProgram(pr); gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
@@ -1599,16 +1669,35 @@ if (typeof module !== 'undefined') module.exports = { CORE, initCore, createSim,
     return paint;
   })();
   const isReal = () => !!set.look, isRealGL = () => isReal() && !!paint && paint.real();
-  if (!paint || !paint.real()) { $('lookHint').textContent = `Realistisch: Dieses Gerät kann die volle Ansicht nicht zeichnen (${realInfo}). Du siehst eine vereinfachte Fassung ohne Lichtbrechung.`; }
+  if (!paint || !paint.real()) { $('lookHint').textContent = `Realistisch: Dieses Gerät kann die volle Ansicht nicht zeichnen (${realInfo}). Der Prozessor übernimmt, mit weniger Details.`; }
   else $('lookHint').title = 'Dichtefeld: ' + realInfo;
-  const simpleSand = ['#d9b67f', '#e8cc98', '#c99f68', '#f1dfb8', '#a97c50'];
-  function paintSimple() {   // vereinfachte realistische Ansicht mit Canvas-Pfaden
-    const P = sim.p, n = sim.n, g = ctx.createLinearGradient(0, HOME.y, 0, WH);
-    g.addColorStop(0, 'rgba(70,180,230,0.72)'); g.addColorStop(1, 'rgba(8,80,115,0.88)');
-    const circles = (c, dy, f, on) => { ctx.fillStyle = c; ctx.beginPath(); for (let i = 0; i < n; i++) if (on(i)) { const q = P.r[i] * f, X = P.x[i], Y = P.y[i] + dy * P.r[i]; ctx.moveTo(X + q, Y); ctx.arc(X, Y, q, 0, 6.2832); } ctx.fill(); };
-    simpleSand.forEach((c, k) => circles(c, 0, 1.25, i => P.type[i] === 1 && Math.floor(P.shade[i] * 5) === k));
-    circles(g, 0, 1.9, i => P.type[i] === 0);
-    circles('rgba(235,248,255,0.55)', -0.5, 0.7, i => P.type[i] === 0 && P.nc[i] <= 3);
+  // Realistische Ansicht ohne Grafikkarte: gleiches Verfahren (Dichtefeld -> Fläche mit Tiefe und Glanz), grob aufgelöst auf dem Prozessor
+  const soft = { cv: document.createElement('canvas'), w: 0, h: 0 };
+  const simpleSand = ['#d3b583', '#e2c894', '#c8a672', '#ecdcb8', '#a98a64'];
+  function paintSimple() {
+    const P = sim.p, n = sim.n, k = Math.min(1, 520 / W), w = Math.ceil(W * k), h = Math.ceil(H * k), kz = k * view.z;
+    if (soft.w !== w || soft.h !== h) { soft.w = soft.cv.width = w; soft.h = soft.cv.height = h; soft.c = soft.cv.getContext('2d'); soft.img = soft.c.createImageData(w, h); soft.f = new Float32Array(w * h); soft.v = new Float32Array(w * h); }
+    const f = soft.f, v = soft.v, d = soft.img.data; f.fill(0); v.fill(0);
+    for (let i = 0; i < n; i++) {
+      if (P.type[i]) continue;
+      const X = (P.x[i] - view.x) * kz, Y = (P.y[i] - view.y) * kz, R0 = P.r[i] * (P.rho[i] < 0.5 ? 3.2 : 4.8) * kz, R = Math.max(R0, 1.2), a = R0 * R0 / (R * R), s = Math.min(1, Math.hypot(P.vx[i], P.vy[i]) / 1500);
+      if (X < -R || X > w + R || Y < -R || Y > h + R) continue;
+      const x0 = Math.max(0, Math.ceil(X - R)), x1 = Math.min(w - 1, Math.floor(X + R)), y1 = Math.min(h - 1, Math.floor(Y + R)), iR = 1 / (R * R);
+      for (let yy = Math.max(0, Math.ceil(Y - R)); yy <= y1; yy++) for (let xx = x0; xx <= x1; xx++) {
+        const q = 1 - ((xx - X) ** 2 + (yy - Y) ** 2) * iR; if (q > 0) { const m = q * q * a; f[yy * w + xx] += m; v[yy * w + xx] += m * s; }
+      }
+    }
+    for (let xx = 0; xx < w; xx++) for (let yy = 0, depth = 0; yy < h; yy++) {
+      const i = yy * w + xx, o = i * 4, e = f[i]; if (e < 0.6) { d[o + 3] = 0; continue; }
+      depth += 1 / kz;
+      const gx = xx > 0 && xx < w - 1 ? f[i + 1] - f[i - 1] : 0, gy = yy > 0 && yy < h - 1 ? f[i + w] - f[i - w] : 0, edge = e > 3.2 ? 0 : 1 - (e - 0.6) / 2.6;
+      const t = Math.exp(-depth / 420), sp = v[i] / e, foam = Math.max(0, Math.min(0.85, (sp - 0.3) * 1.8)), top = Math.max(0, gy) * edge * 0.45, hi = Math.max(0, gy * 0.6 + gx * 0.35 - 0.5) * edge * 0.5, m = Math.min(0.9, top + hi + foam);
+      d[o] = 18 + 70 * t + (235 - 18 - 70 * t) * m; d[o + 1] = 78 + 82 * t + (245 - 78 - 82 * t) * m; d[o + 2] = 98 + 85 * t + (250 - 98 - 85 * t) * m;
+      d[o + 3] = Math.min(1, (e - 0.6) * 2.5) * (150 + 85 * (1 - t) + 60 * m);
+    }
+    soft.c.putImageData(soft.img, 0, 0);
+    simpleSand.forEach((c, j) => { ctx.fillStyle = c; ctx.beginPath(); for (let i = 0; i < n; i++) if (P.type[i] && Math.floor(P.shade[i] * 5) === j) { const q = P.r[i] * 1.25; ctx.moveTo(P.x[i] + q, P.y[i]); ctx.arc(P.x[i], P.y[i], q, 0, 6.2832); } ctx.fill(); });
+    ctx.save(); ctx.setTransform(DPR / k, 0, 0, DPR / k, 0, 0); ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high'; ctx.drawImage(soft.cv, 0, 0); ctx.restore();
   }
   function paintPaths() {   // Ersatz ohne WebGL2
     const P = sim.p, n = sim.n;
@@ -1666,11 +1755,8 @@ if (typeof module !== 'undefined') module.exports = { CORE, initCore, createSim,
     bg.fillStyle = '#060e18'; bg.fillRect(0, 0, W, H);
     bg.setTransform(DPR * z, 0, 0, DPR * z, -view.x * DPR * z, -view.y * DPR * z);
     bg.fillStyle = worldGrad; bg.fillRect(0, 0, WW, WH);
-    if (isReal()) {   // Landschaft für die vereinfachte realistische Ansicht
-      const g = bg.createLinearGradient(0, 0, 0, WH); g.addColorStop(0, '#5994d1'); g.addColorStop(0.85, '#dbe8eb'); bg.fillStyle = g; bg.fillRect(0, 0, WW, WH);
-      for (const [c, h, a, f, o] of [['#99bac4', 0.27, 0.06, 2.1, 1], ['#80a38c', 0.17, 0.045, 2.9, 4], ['#6b8c5c', 0.075, 0.025, 4.1, 0]]) {
-        bg.fillStyle = c; bg.beginPath(); bg.moveTo(0, WH); for (let X = 0; X <= WW + 20; X += 20) bg.lineTo(Math.min(X, WW), WH * (1 - h - a * Math.sin(X / 1000 * f + o))); bg.lineTo(WW, WH); bg.fill();
-      }
+    if (isReal()) {   // Putzwand für die Fassung ohne Grafikkarte
+      const g = bg.createRadialGradient(WW * 0.4, WH * 0.45, 0, WW * 0.5, WH * 0.6, WW * 0.75); g.addColorStop(0, '#d9d2c6'); g.addColorStop(1, '#77716a'); bg.fillStyle = g; bg.fillRect(0, 0, WW, WH);
       return;
     }
     // 1-m-Raster: zeigt Maßstab und Zoom
@@ -1744,9 +1830,17 @@ if (typeof module !== 'undefined') module.exports = { CORE, initCore, createSim,
   }
 
   // ---------- Hauptschleife: feste Schrittweite, adaptives Partikelbudget ----------
-  const DT = 1 / 60; let acc = 0, last = performance.now(), stepMs = 0, fps = 60, hudT = 0;
+  const DT = 1 / 60; let acc = 0, last = performance.now(), stepMs = 0, fps = 60, hudT = 0, slow = 0;
+  const de = v => v.toLocaleString('de-DE'), braked = () => set.auto && sim.maxP < set.maxP && sim.n >= sim.maxP * 0.98;
+  let wasFull = false;
+  function checkFull() {   // Regen/Schütten ohne Wirkung? Dann sagen, warum
+    const full = sim.n >= Math.min(sim.maxP, sim.capacity) && (ui.rain || (ui.tool === 'pour' && pointer.down));
+    if (full && !wasFull) toast(braked() ? `<b>Nachschub angehalten bei ${de(sim.n)} Partikeln</b><small>Das Gerät ist am Limit. Im Zahnrad-Menü lässt sich „Auto-Leistung“ abschalten.</small>`
+      : `<b>Maximum erreicht: ${de(sim.n)} Partikel</b><small>Mehr geht über „Max. Partikel“ im Zahnrad-Menü.</small>`, 5000);
+    wasFull = full;
+  }
   function loop(now) {
-    const frame = Math.min(0.1, (now - last) / 1000); last = now; fps = fps * 0.95 + (1 / Math.max(frame, 1e-3)) * 0.05;
+    const raw = (now - last) / 1000, frame = Math.min(0.1, raw); last = now; fps = 1 / (1 / fps + (Math.min(raw, 1) - 1 / fps) * (1 - Math.exp(-Math.min(raw, 1) / 0.5)));   // Bildzeit über ~0,5 s gemittelt
     if (!ui.paused) {
       acc += frame; let steps = 0;
       while (acc >= DT && steps < 2) {
@@ -1756,19 +1850,18 @@ if (typeof module !== 'undefined') module.exports = { CORE, initCore, createSim,
       }
       if (acc > DT) acc = 0;   // Gerät zu langsam: Zeit verwerfen statt "Spiral of Death"
       if (set.auto) {
-        // Budget nachführen: Rechenzeit pro Schritt < ~12 ms halten (Puffer fürs Zeichnen)
-        // und die Bildrate über ~35 FPS (Zeichnen kostet bei vielen Tropfen ebenfalls)
-        // Beim Bremsen vom aktuellen Stand ausgehen: das Maximum kann weit über dem liegen, was das Gerät schafft.
-        if (sim.n > 3000) perP += (stepMs / sim.n - perP) * 0.02;
-        if ((stepMs > 13 || fps < 35) && sim.n > 800) sim.maxP = Math.max(800, Math.min(sim.maxP, Math.max(Math.round(sim.n * 0.85), Math.round(Math.min(sim.maxP, sim.n) * 0.995))));
-        else if (stepMs < 9 && fps > 50 && sim.maxP < set.maxP && sim.n > sim.maxP * 0.98) sim.maxP = Math.min(set.maxP, sim.maxP + 200);
+        // Erst bremsen, wenn es wirklich ruckelt (unter ~20 Bilder/s), und dann nur den Nachschub anhalten: das Budget fällt nie
+        // unter die vorhandene Menge und steigt wieder, sobald Luft ist. Lange Pausen (Tab im Hintergrund) zählen nicht.
+        if (raw < 0.5 || stepMs > 28) slow = clamp(slow + (fps < 20 || stepMs > 28 ? frame : -2 * frame), 0, 1.5);
+        if (slow >= 1.5) sim.maxP = Math.min(sim.maxP, Math.max(sim.n, 5000));
+        else if (slow === 0 && fps > 24 && sim.maxP < set.maxP) sim.maxP = Math.min(set.maxP, sim.maxP + Math.max(200, Math.round(sim.maxP * 0.01)));
       }
     }
     render();
     if (now - hudT > 250) {
-      hudT = now;
-      $('budget').textContent = set.auto ? `Gerade: ${sim.n} Partikel, Budget ${sim.maxP.toLocaleString('de-DE')}.` : `Gerade: ${sim.n} Partikel.`;
-      if (set.hud) $('hud').textContent = `FPS ${fps.toFixed(0)}  Schritt ${stepMs.toFixed(1)} ms  Threads ${sim.threads}\nPartikel ${sim.n} / ${sim.maxP}\nWind ${sim.windNow.toFixed(1)} m/s  Bälle ${sim.balls.length}\nZoom ${Math.round(view.z * 100)} %  Welt ${WW}×${WH} px`;
+      hudT = now; checkFull();
+      $('budget').textContent = `Gerade: ${de(sim.n)} von höchstens ${de(set.maxP)}` + (braked() ? ' – Nachschub gebremst, weil das Gerät am Limit ist.' : '.');
+      if (set.hud) $('hud').textContent = `FPS ${fps.toFixed(0)}  Schritt ${stepMs.toFixed(1)} ms  Threads ${sim.threads}\nPartikel jetzt ${de(sim.n)}  (Maximum ${de(set.maxP)}${braked() ? ', gebremst' : ''})\nWind ${sim.windNow.toFixed(1)} m/s  Bälle ${sim.balls.length}\nZoom ${Math.round(view.z * 100)} %  Welt ${WW}×${WH} px` + (set.look ? `\nAnsicht realistisch: ${isRealGL() ? realInfo : 'vereinfacht'}` : '');
     }
     requestAnimationFrame(loop);
   }

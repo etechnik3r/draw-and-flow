@@ -13,7 +13,7 @@ Schlanke Icon-Leiste oben: Zeichnen, Radieren, Ball, Schütten · Material (Wass
 
 Zahnrad-Menü (Einstellungen werden im Browser gespeichert):
 
-- **Max. Partikel** 5 000 – 500 000 (Standard 75 000); *Auto-Leistung* senkt das Budget, wenn das Gerät nicht hinterherkommt
+- **Max. Partikel** 5 000 – 500 000 (Standard 75 000); das ist die Obergrenze, die Anzeige unten rechts nennt die aktuelle Menge. *Welt mit Maximum füllen* legt ein Becken mit so vielen Partikeln an. *Auto-Leistung* hält den Nachschub an, solange das Gerät ruckelt (unter etwa 20 Bilder/s)
 - **Ansicht** technisch (Standard) / realistisch: Wasser als Fläche mit Lichtbrechung, Tiefenfärbung, Glanz und Gischt, Sand aus einzeln beleuchteten Körnern (nass dunkler). Rein optisch, die Physik ist gleich
 - **Körnung** normal / fein (Standard) / sehr fein: 1-, 2- bzw. 4-mal so viele Partikel pro Fläche. Aufgaben laufen immer mit „normal“
 - **Dämpfung** (Viskosität), **Präzision** (Teilschritte pro Bild), **Regenstärke**
@@ -55,7 +55,7 @@ Bernsteinfarbene Striche gehören zur Aufgabe und lassen sich nicht radieren. Un
 - Bis zu 8 Threads über geteilten Speicher. Die Paarschleifen laufen in waagerechten Bändern, erst die geraden, dann die ungeraden, ohne Sperren.
 - `sw.js` setzt die dafür nötigen Kopfzeilen (COOP/COEP); beim ersten Besuch lädt die Seite deshalb einmal neu.
 - Partikel zeichnet WebGL2 (Ersatz: Canvas-Pfade).
-- Realistische Ansicht (`makeReal`): Partikel als weiche Flecken zu einem Dichtefeld summieren, daraus Licht von oben (grob aufgelöst), Hintergrund mit Sandkörnern und zuletzt das Wasser mit Normalen aus dem Dichtegefälle. Das Dichtefeld nutzt Gleitkomma-Texturen, sonst 10 oder 8 Bit; ganz ohne WebGL2 gibt es eine vereinfachte Fassung mit Canvas-Pfaden.
+- Realistische Ansicht (`makeReal`): Partikel als weiche Flecken zu einem Dichtefeld summieren, daraus Licht von oben (grob aufgelöst), Putzwand mit Schatten und Sandkörnern und zuletzt das Wasser mit Normalen aus dem Dichtegefälle. Das Dichtefeld nutzt Gleitkomma-Texturen, sonst 10 oder 8 Bit; ganz ohne WebGL2 gibt es eine vereinfachte Fassung auf dem Prozessor.
 
 Messung (Xeon 2,1 GHz, 4 vCPU, Körnung normal, ms pro Simulationsschritt):
 
