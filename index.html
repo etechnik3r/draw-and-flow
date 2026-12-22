@@ -1387,9 +1387,26 @@ if (typeof module !== 'undefined') module.exports = { CORE, initCore, createSim,
   // 2. licht: grob aufgelöst, summiert nach oben, wie viel Wasser/Sand über einem Punkt liegt -> Tiefe und Schatten
   // 3. szene: Landschaft im Hintergrund, davor beleuchtete Sandkörner
   // 4. bild:  Wasser dort, wo die Dichte über WASSER liegt; Normale aus dem Gefälle der Dichte -> Brechung, Glanz, Gischt
+  let realInfo = 'kein WebGL2';
   function makeReal(gl, canvas) {
-    if (!gl.getExtension('EXT_color_buffer_float') && !gl.getExtension('EXT_color_buffer_half_float')) return null;
-    const HEAD = '#version 300 es\nprecision highp float; precision highp int;\n';
+    const target = (fmt, type) => ({ tex: gl.createTexture(), fb: gl.createFramebuffer(), w: 0, h: 0, fmt, type });
+    const fit = (t, w, h) => {
+      if (t.w === w && t.h === h) return true; t.w = w; t.h = h;
+      gl.bindTexture(gl.TEXTURE_2D, t.tex); gl.texImage2D(gl.TEXTURE_2D, 0, t.fmt, w, h, 0, gl.RGBA, t.type, null);
+      for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, t.fb); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t.tex, 0);
+      return gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+    };
+    // Format des Dichtefelds: Gleitkomma, falls das Gerät es kann. Sonst 10 oder 8 Bit Festkomma (gehört zum WebGL2-Kern);
+    // Festkomma endet bei 1, deshalb wird die Summe dort durch GAIN geteilt gespeichert.
+    gl.getExtension('EXT_color_buffer_float'); gl.getExtension('EXT_color_buffer_half_float');
+    let tF = null, GAIN = 1;
+    for (const [name, fmt, type, gain] of [['16 Bit Gleitkomma', gl.RGBA16F, gl.HALF_FLOAT, 1], ['10 Bit', gl.RGB10_A2, gl.UNSIGNED_INT_2_10_10_10_REV, 7], ['8 Bit', gl.RGBA8, gl.UNSIGNED_BYTE, 7]]) {
+      while (gl.getError()) if (gl.isContextLost()) return null;
+      const t = target(fmt, type); if (fit(t, 4, 4) && !gl.getError()) { tF = t; GAIN = gain; realInfo = name; break; }
+    }
+    if (!tF) { realInfo = 'kein Texturformat nutzbar'; return null; }
+    const HEAD = `#version 300 es\nprecision highp float; precision highp int;\n#define GAIN ${GAIN.toFixed(1)}\n`;
     const LIB = `
       uniform vec4 view; uniform vec2 size, world; uniform float time;
       float hash(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
@@ -1403,7 +1420,7 @@ if (typeof module !== 'undefined') module.exports = { CORE, initCore, createSim,
       vec2 corner() { return vec2(gl_VertexID & 1, gl_VertexID >> 1) * 2. - 1.; }`;
     const make = (vs, fs) => {
       const pr = gl.createProgram();
-      for (const [t, src] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) { const o = gl.createShader(t); gl.shaderSource(o, HEAD + src); gl.compileShader(o); gl.attachShader(pr, o); if (!gl.getShaderParameter(o, gl.COMPILE_STATUS)) console.warn(gl.getShaderInfoLog(o)); }
+      for (const [t, src] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) { const o = gl.createShader(t); gl.shaderSource(o, HEAD + src); gl.compileShader(o); gl.attachShader(pr, o); if (!gl.getShaderParameter(o, gl.COMPILE_STATUS)) { realInfo = 'Shader: ' + String(gl.getShaderInfoLog(o)).slice(0, 160); console.warn(realInfo); } }
       gl.linkProgram(pr); if (!gl.getProgramParameter(pr, gl.LINK_STATUS)) { console.warn(gl.getProgramInfoLog(pr)); return null; }
       const u = {}; for (let i = gl.getProgramParameter(pr, gl.ACTIVE_UNIFORMS) - 1; i >= 0; i--) { const n = gl.getActiveUniform(pr, i).name; u[n] = gl.getUniformLocation(pr, n); }
       return { pr, u };
@@ -1414,12 +1431,12 @@ if (typeof module !== 'undefined') module.exports = { CORE, initCore, createSim,
         bool sand = p.w >= 1000.; float spray = sand ? 0. : floor(p.w) / 100., R = p.z * (sand ? 3. : mix(4.8, 2.7, spray)) * view.z, D = max(R, 1.5); q = corner();
         float a = R * R / (D * D);
         c = sand ? vec4(0, 0, a, 0) : vec4(1., fract(p.w), 0., spray) * a * (1. + .7 * spray); gl_Position = place(q * D);
-      }`, 'in vec2 q; flat in vec4 c; out vec4 o; void main() { float k = 1. - dot(q, q); if (k <= 0.) discard; o = c * k * k; }');
+      }`, 'in vec2 q; flat in vec4 c; out vec4 o; void main() { float k = 1. - dot(q, q); if (k <= 0.) discard; o = c * k * k / GAIN; }');
     const light = make(QUAD, `${LIB} in vec2 uv; uniform sampler2D F; out vec4 o;
       void main() {
         float s = 4., w = 0., g = 0.; vec2 q = uv, d = vec2(0., 1.) * view.z / size;
         for (int i = 0; i < 28; i++) {
-          vec4 f = texture(F, q); if (q.y > 1. || q.x < 0.) break;
+          vec4 f = (texture(F, q) * GAIN); if (q.y > 1. || q.x < 0.) break;
           w += s * smoothstep(.7, 2., f.r); g += s * smoothstep(.5, 1.6, f.b); q += d * s; s *= 1.17;
         }
         o = vec4(exp(-w / 420.), exp(-g / 45.), exp(-w / 90.), 1.);
@@ -1434,7 +1451,7 @@ if (typeof module !== 'undefined') module.exports = { CORE, initCore, createSim,
         c = mix(c, vec3(.50, .64, .55) * (.92 + .16 * fbm(w / 60.)), smoothstep(.010, -.010, h - h2));
         c = mix(c, vec3(.42, .55, .36) * (.85 + .3 * fbm(w / 25.)), smoothstep(.008, -.008, h - h3));
         if (w.x < 0. || w.x > world.x || w.y < 0. || w.y > world.y) c *= .45;
-        float s = texture(F, uv).b;                                           // dunkler Grund zwischen den Körnern
+        float s = (texture(F, uv) * GAIN).b;                                           // dunkler Grund zwischen den Körnern
         c = mix(c, vec3(.62, .48, .31) * (.55 + .45 * texture(L, uv).g), smoothstep(.75, 1.25, s));
         o = vec4(c, 1.);
       }`);
@@ -1443,8 +1460,8 @@ if (typeof module !== 'undefined') module.exports = { CORE, initCore, createSim,
         q = vec2(0); R = 0.; h = lit = wet = 0.; slope = vec2(0); gl_Position = vec4(2., 2., 2., 1.); if (p.w < 1000.) return;
         h = fract(p.w); R = p.z * 1.4 * view.z; vec2 c = corner(); q = c * (1. + 1. / R);
         gl_Position = place(q * R); vec2 t = (p.xy - view.xy) * view.z / size; t.y = 1. - t.y;
-        vec4 f = textureLod(F, t, 0.); vec2 e = 9. * view.z / size;
-        slope = vec2(textureLod(F, t - vec2(e.x, 0), 0.).b - textureLod(F, t + vec2(e.x, 0), 0.).b, textureLod(F, t - vec2(0, e.y), 0.).b - textureLod(F, t + vec2(0, e.y), 0.).b) * .22;
+        vec4 f = (textureLod(F, t, 0.) * GAIN); vec2 e = 9. * view.z / size;
+        slope = vec2((textureLod(F, t - vec2(e.x, 0), 0.) * GAIN).b - (textureLod(F, t + vec2(e.x, 0), 0.) * GAIN).b, (textureLod(F, t - vec2(0, e.y), 0.) * GAIN).b - (textureLod(F, t + vec2(0, e.y), 0.) * GAIN).b) * .22;
         lit = textureLod(L, t, 0.).g; wet = smoothstep(.3, 1.5, f.r);
       }`, `in vec2 q; flat in float R, h, lit, wet; flat in vec2 slope; out vec4 o;
       void main() {
@@ -1463,12 +1480,12 @@ if (typeof module !== 'undefined') module.exports = { CORE, initCore, createSim,
       const float WASSER = .95;
       float ridge(vec2 p) { float a = noise(p + time * .35), b = noise(p * 1.7 - time * .28 + 9.); return pow(1. - abs(a + b - 1.), 6.); }
       void main() {
-        vec4 f = texture(F, uv); vec3 bg = texture(B, uv).rgb; vec4 li = texture(L, uv);
+        vec4 f = (texture(F, uv) * GAIN); vec3 bg = texture(B, uv).rgb; vec4 li = texture(L, uv);
         vec2 w = vec2(uv.x, 1. - uv.y) * size / view.z + view.xy;
         float aa = max(fwidth(f.r), .04), cov = smoothstep(WASSER - aa, WASSER + aa, f.r);
         if (cov <= 0.) { o = vec4(bg, 1.); return; }
         vec2 e = 3.5 * view.z / size;
-        vec2 g = vec2(texture(F, uv + vec2(e.x, 0)).r - texture(F, uv - vec2(e.x, 0)).r, texture(F, uv + vec2(0, e.y)).r - texture(F, uv - vec2(0, e.y)).r);
+        vec2 g = vec2((texture(F, uv + vec2(e.x, 0)) * GAIN).r - (texture(F, uv - vec2(e.x, 0)) * GAIN).r, (texture(F, uv + vec2(0, e.y)) * GAIN).r - (texture(F, uv - vec2(0, e.y)) * GAIN).r);
         float edge = 1. - smoothstep(1.0, 3.0, f.r);                            // 1 am Rand, 0 im Innern
         vec2 wave = vec2(noise(w / 38. + time * .5), noise(w / 38. + 40. - time * .45)) - .5;
         vec3 n = normalize(vec3(-g * edge * .75 + wave * .16, .8));
@@ -1488,16 +1505,7 @@ if (typeof module !== 'undefined') module.exports = { CORE, initCore, createSim,
         o = vec4(mix(bg, c, cov), 1.);
       }`);
     if (!field || !light || !back || !grain || !final) return null;
-    const target = (fmt, type) => ({ tex: gl.createTexture(), fb: gl.createFramebuffer(), w: 0, h: 0, fmt, type });
-    const tF = target(gl.RGBA16F, gl.HALF_FLOAT), tL = target(gl.RGBA8, gl.UNSIGNED_BYTE), tB = target(gl.RGBA8, gl.UNSIGNED_BYTE);
-    const fit = (t, w, h) => {
-      if (t.w === w && t.h === h) return true; t.w = w; t.h = h;
-      gl.bindTexture(gl.TEXTURE_2D, t.tex); gl.texImage2D(gl.TEXTURE_2D, 0, t.fmt, w, h, 0, gl.RGBA, t.type, null);
-      for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
-      gl.bindFramebuffer(gl.FRAMEBUFFER, t.fb); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t.tex, 0);
-      return gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
-    };
-    if (!fit(tF, 4, 4)) return null;
+    const tL = target(gl.RGBA8, gl.UNSIGNED_BYTE), tB = target(gl.RGBA8, gl.UNSIGNED_BYTE);
     const vaoQuad = gl.createVertexArray();   // Vollbild-Rechteck ohne Attribute
     return {
       draw(n, view, DPR, WW, WH) {
@@ -1590,8 +1598,18 @@ if (typeof module !== 'undefined') module.exports = { CORE, initCore, createSim,
     paint.real = () => !!real && !lost;
     return paint;
   })();
-  const isReal = () => !!set.look && !!paint && paint.real();
-  if (!paint || !paint.real()) { $('look').querySelector('[data-v="1"]').disabled = true; $('lookHint').textContent = 'Die realistische Ansicht braucht WebGL2 mit Gleitkomma-Texturen. Dieses Gerät bietet das nicht an.'; }
+  const isReal = () => !!set.look, isRealGL = () => isReal() && !!paint && paint.real();
+  if (!paint || !paint.real()) { $('lookHint').textContent = `Realistisch: Dieses Gerät kann die volle Ansicht nicht zeichnen (${realInfo}). Du siehst eine vereinfachte Fassung ohne Lichtbrechung.`; }
+  else $('lookHint').title = 'Dichtefeld: ' + realInfo;
+  const simpleSand = ['#d9b67f', '#e8cc98', '#c99f68', '#f1dfb8', '#a97c50'];
+  function paintSimple() {   // vereinfachte realistische Ansicht mit Canvas-Pfaden
+    const P = sim.p, n = sim.n, g = ctx.createLinearGradient(0, HOME.y, 0, WH);
+    g.addColorStop(0, 'rgba(70,180,230,0.72)'); g.addColorStop(1, 'rgba(8,80,115,0.88)');
+    const circles = (c, dy, f, on) => { ctx.fillStyle = c; ctx.beginPath(); for (let i = 0; i < n; i++) if (on(i)) { const q = P.r[i] * f, X = P.x[i], Y = P.y[i] + dy * P.r[i]; ctx.moveTo(X + q, Y); ctx.arc(X, Y, q, 0, 6.2832); } ctx.fill(); };
+    simpleSand.forEach((c, k) => circles(c, 0, 1.25, i => P.type[i] === 1 && Math.floor(P.shade[i] * 5) === k));
+    circles(g, 0, 1.9, i => P.type[i] === 0);
+    circles('rgba(235,248,255,0.55)', -0.5, 0.7, i => P.type[i] === 0 && P.nc[i] <= 3);
+  }
   function paintPaths() {   // Ersatz ohne WebGL2
     const P = sim.p, n = sim.n;
     // Wasser: große, überlappende Kreise in einem Pfad -> geschlossene Fläche (Ruheabstand ~7 px),
@@ -1642,12 +1660,19 @@ if (typeof module !== 'undefined') module.exports = { CORE, initCore, createSim,
   // Drei Ebenen: Hintergrund (bg, nur bei geänderter Ansicht), Partikel (gl), alles Übrige (cv, durchsichtig)
   let bgKey = '';
   function renderBg() {
-    const key = [view.x, view.y, view.z, bgCv.width, bgCv.height].join(); if (key === bgKey) return; bgKey = key;
+    const key = [view.x, view.y, view.z, bgCv.width, bgCv.height, set.look].join(); if (key === bgKey) return; bgKey = key;
     const z = view.z;
     bg.setTransform(DPR, 0, 0, DPR, 0, 0);
     bg.fillStyle = '#060e18'; bg.fillRect(0, 0, W, H);
     bg.setTransform(DPR * z, 0, 0, DPR * z, -view.x * DPR * z, -view.y * DPR * z);
     bg.fillStyle = worldGrad; bg.fillRect(0, 0, WW, WH);
+    if (isReal()) {   // Landschaft für die vereinfachte realistische Ansicht
+      const g = bg.createLinearGradient(0, 0, 0, WH); g.addColorStop(0, '#5994d1'); g.addColorStop(0.85, '#dbe8eb'); bg.fillStyle = g; bg.fillRect(0, 0, WW, WH);
+      for (const [c, h, a, f, o] of [['#99bac4', 0.27, 0.06, 2.1, 1], ['#80a38c', 0.17, 0.045, 2.9, 4], ['#6b8c5c', 0.075, 0.025, 4.1, 0]]) {
+        bg.fillStyle = c; bg.beginPath(); bg.moveTo(0, WH); for (let X = 0; X <= WW + 20; X += 20) bg.lineTo(Math.min(X, WW), WH * (1 - h - a * Math.sin(X / 1000 * f + o))); bg.lineTo(WW, WH); bg.fill();
+      }
+      return;
+    }
     // 1-m-Raster: zeigt Maßstab und Zoom
     bg.strokeStyle = 'rgba(200,225,255,0.045)'; bg.lineWidth = 1 / z; bg.beginPath();
     const PPM = sim.PPM;
@@ -1657,7 +1682,7 @@ if (typeof module !== 'undefined') module.exports = { CORE, initCore, createSim,
     bg.strokeStyle = 'rgba(200,225,255,0.14)'; bg.strokeRect(0, 0, WW, WH);
   }
   function render() {
-    if (!isReal()) renderBg();   // die realistische Ansicht zeichnet ihren Hintergrund selbst
+    if (!isRealGL()) renderBg();   // die realistische Ansicht zeichnet ihren Hintergrund selbst
     const z = view.z, px1 = 1 / z;   // 1 Bildschirmpixel in Weltkoordinaten
     ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, cv.width, cv.height);
     ctx.setTransform(DPR * z, 0, 0, DPR * z, -view.x * DPR * z, -view.y * DPR * z);
@@ -1687,7 +1712,7 @@ if (typeof module !== 'undefined') module.exports = { CORE, initCore, createSim,
       for (const e of scene.emitters) { const w = (e.jet || 2) * 12 + 8; ctx.beginPath(); ctx.roundRect ? ctx.roundRect(e.x - w / 2, e.y - 16, w, 12, 3) : ctx.rect(e.x - w / 2, e.y - 16, w, 12); ctx.fill(); }
     }
 
-    if (!paint || !paint()) paintPaths();
+    if (!paint || !paint()) { if (isReal()) paintSimple(); else paintPaths(); }
 
     // Striche: eigene Dicke; feste Aufgaben-Striche in Bernstein (nicht radierbar)
     ctx.lineCap = 'round'; ctx.lineJoin = 'round';

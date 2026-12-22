@@ -55,7 +55,7 @@ Bernsteinfarbene Striche gehören zur Aufgabe und lassen sich nicht radieren. Un
 - Bis zu 8 Threads über geteilten Speicher. Die Paarschleifen laufen in waagerechten Bändern, erst die geraden, dann die ungeraden, ohne Sperren.
 - `sw.js` setzt die dafür nötigen Kopfzeilen (COOP/COEP); beim ersten Besuch lädt die Seite deshalb einmal neu.
 - Partikel zeichnet WebGL2 (Ersatz: Canvas-Pfade).
-- Realistische Ansicht (`makeReal`): Partikel als weiche Flecken zu einem Dichtefeld summieren, daraus Licht von oben (grob aufgelöst), Hintergrund mit Sandkörnern und zuletzt das Wasser mit Normalen aus dem Dichtegefälle. Braucht Gleitkomma-Texturen.
+- Realistische Ansicht (`makeReal`): Partikel als weiche Flecken zu einem Dichtefeld summieren, daraus Licht von oben (grob aufgelöst), Hintergrund mit Sandkörnern und zuletzt das Wasser mit Normalen aus dem Dichtegefälle. Das Dichtefeld nutzt Gleitkomma-Texturen, sonst 10 oder 8 Bit; ganz ohne WebGL2 gibt es eine vereinfachte Fassung mit Canvas-Pfaden.
 
 Messung (Xeon 2,1 GHz, 4 vCPU, Körnung normal, ms pro Simulationsschritt):
 
