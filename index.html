@@ -130,14 +130,19 @@
   <div class="grab"></div>
   <h2>Einstellungen <button class="x" id="close" aria-label="Schließen">×</button></h2>
 
+  <h3>Darstellung</h3>
+  <div class="row"><label>Ansicht</label>
+    <span class="seg" id="look"><button data-v="0">technisch</button><button data-v="1">realistisch</button></span></div>
+  <div class="hint" id="lookHint">Realistisch: Wasser mit Lichtbrechung, Glanz und Gischt, Sand aus einzelnen Körnern. Die Physik ist in beiden Ansichten gleich.</div>
+
   <h3>Partikel</h3>
   <div class="row"><label for="maxP">Max. Partikel</label><output id="maxPv"></output></div>
-  <div class="row"><input id="maxP" type="range" min="5000" max="150000" step="5000"></div>
+  <div class="row"><input id="maxP" type="range" min="5000" max="500000" step="5000"></div>
   <div class="row"><label>Körnung</label>
     <span class="seg" id="grain"><button data-v="1">normal</button><button data-v="0.7">fein</button><button data-v="0.5">sehr fein</button></span></div>
   <div class="hint">Feiner = zwei- bzw. viermal so viele Tropfen und Körner auf gleicher Fläche, kostet mehr Rechenzeit. Startet die Demo neu. Aufgaben laufen immer mit „normal“.</div>
   <div class="row"><label for="auto">Auto-Leistung</label><input id="auto" type="checkbox"></div>
-  <div class="hint">Ruckelt die Simulation, wird das Budget automatisch unter das Maximum gesenkt. <span id="budget"></span></div>
+  <div class="hint">Wie viele hineinpassen, hängt von der Körnung ab: Für mehrere Hunderttausend „fein“ oder „sehr fein“ wählen. Ruckelt die Simulation, wird das Budget automatisch unter das Maximum gesenkt. <span id="budget"></span></div>
 
   <h3>Wasser</h3>
   <div class="row"><label for="damp">Dämpfung</label><output id="dampv"></output></div>
@@ -147,7 +152,7 @@
     <span class="seg" id="sub"><button data-v="4">4</button><button data-v="6">6</button><button data-v="8">8</button><button data-v="10">10</button></span></div>
   <div class="hint">Teilschritte pro Bild. Weniger = schneller, tiefes Wasser wird dann unruhiger.</div>
   <div class="row"><label for="rate">Regenstärke</label><output id="ratev"></output></div>
-  <div class="row"><input id="rate" type="range" min="0" max="6000" step="100"></div>
+  <div class="row"><input id="rate" type="range" min="0" max="20000" step="100"></div>
 
   <h3>Wind</h3>
   <div class="row"><label for="wind">Windstärke</label><output id="windv"></output></div>
@@ -212,7 +217,7 @@ CORE.spawn = msg => {   // Rechen-Thread im Browser; Tests mit Node ersetzen die
 
 function createSim(W, H) {
   const S = {};
-  const MAXP = 150000;        // Obergrenze des Einstellschiebers
+  let MAXP = 500000;          // Obergrenze des Einstellschiebers; weniger, wenn der Speicher nicht reicht (Handy)
   const PPM = 250;
   const G = 9.81 * PPM;
   let SUB = 8;              // Substeps pro Frame (Kompression einer Wassersäule ~ G·h², daher 8 statt 4)
@@ -241,9 +246,14 @@ function createSim(W, H) {
   const dim = (v, c) => Math.ceil((v + 2 * MARGIN) / c);
   const sgCols = dim(W, SCELL), sgRows = dim(H, SCELL), wCols = Math.ceil(W / WC) + 1, wRows = Math.ceil(H / WC) + 1;
   const maxCells = dim(W, CELL0 * FMIN / CX) * dim(H, CELL0 * FMIN), NT = CORE.threads;
-  const need = MAXP * (169 + SLOTS * 4) + maxCells * 4 + MAXSEG * 20 + MAXIDX * 4 + sgCols * sgRows * 4 + wCols * wRows * 4 + NT * 16384 + (1 << 17);
-  const pages = Math.ceil(need / 65536);
-  const memory = new WebAssembly.Memory(NT > 1 ? { initial: pages, maximum: pages, shared: true } : { initial: pages });
+  let memory = null;
+  while (!memory) {
+    const need = MAXP * (169 + SLOTS * 4) + maxCells * 4 + MAXSEG * 20 + MAXIDX * 4 + sgCols * sgRows * 4 + wCols * wRows * 4 + NT * 16384 + (1 << 17);
+    const pages = Math.ceil(need / 65536);
+    try { memory = new WebAssembly.Memory(NT > 1 ? { initial: pages, maximum: pages, shared: true } : { initial: pages }); }
+    catch (e) { if (MAXP < 50000) throw e; MAXP = MAXP / 2 | 0; }
+  }
+  S.capacity = MAXP;
   const E = new WebAssembly.Instance(CORE.mod, { env: { memory } }).exports, buf = memory.buffer;
   let top = E.__heap_base.value;
   const alloc = (T, n) => { top = (top + 63) & ~63; const a = new T(buf, top, n); top += a.byteLength; return a; };
@@ -273,7 +283,7 @@ function createSim(W, H) {
   setF({ margin: MARGIN, scell: SCELL, wc: WC, G, rSand: MAT[1].r * (1 + MAT[1].rj), wallMu0: MAT[0].wallMu, wallMu1: MAT[1].wallMu, drag0: MAT[0].drag, drag1: MAT[1].drag });
   S.threads = NT; S.workers = [];
   for (let t = 1; t < NT; t++) { top = (top + 63) & ~63; top += 16384; S.workers.push(CORE.spawn({ mod: CORE.mod, memory, sp: top })); }
-  S.p = { x, y, vx, vy, r, type, shade, nc, rest };
+  S.p = { x, y, vx, vy, r, type, shade, nc, rest, rho };
   const REST = 30, WAKE = 40;   // wie in sim.c
   S.n = 0;
   S.maxP = 5000;        // aktuelles Budget (wird von der UI gesetzt)
@@ -413,7 +423,7 @@ function createSim(W, H) {
 
   // ================= Partikel verwalten =================
   S.addParticle = function (t, X, Y, VX, VY) {
-    if (S.n >= S.maxP) return -1;
+    if (S.n >= S.maxP || S.n >= MAXP) return -1;
     const i = S.n++; const m = MAT[t];
     const rad = S.grain * m.r * (1 + (Math.random() * 2 - 1) * m.rj);   // Größenstreuung verhindert Kristallgitter
     x[i] = px[i] = X; y[i] = py[i] = Y; vx[i] = VX; vy[i] = VY; r[i] = rad; type[i] = t;
@@ -949,8 +959,9 @@ if (typeof module !== 'undefined') module.exports = { CORE, initCore, createSim,
 
   // ---------- Einstellungen (persistent, falls der Browser es erlaubt) ----------
   const PEN = [3, 5, 9], ERASER = [8, 16, 30], SIZE_NAMES = ['Dünn', 'Mittel', 'Dick'];
-  const DEFAULTS = { maxP: 75000, grain: 0.7, auto: true, damp: 50, sub: 8, rate: 1500, wind: 0, gust: true, bdens: 0.5, bsize: 22, hud: false, debug: false, mat: 0, pen: 1, eraser: 1 };
+  const DEFAULTS = { maxP: 75000, grain: 0.7, look: 0, auto: true, damp: 50, sub: 8, rate: 1500, wind: 0, gust: true, bdens: 0.5, bsize: 22, hud: false, debug: false, mat: 0, pen: 1, eraser: 1 };
   const KEY = 'drawflow.settings.v2', OLDKEY = 'drawflow.settings.v1', TKEY = 'drawflow.tasks.v1';
+  $('maxP').max = Math.floor(sim.capacity / 5000) * 5000;   // auf Geräten mit wenig Speicher kleiner als 500 000
   let set = { ...DEFAULTS };
   try {   // v1: Partikelzahl und Regen hatten einen 15-mal kleineren Bereich -> neue Standardwerte, Rest übernehmen
     const old = JSON.parse(localStorage.getItem(OLDKEY) || '{}'); delete old.maxP; delete old.rate;
@@ -975,7 +986,7 @@ if (typeof module !== 'undefined') module.exports = { CORE, initCore, createSim,
     $('wind').value = set.wind; $('windv').textContent = (set.wind > 0 ? '→ ' : set.wind < 0 ? '← ' : '') + Math.abs(set.wind) + ' m/s';
     $('gust').checked = set.gust; $('hudOn').checked = set.hud; $('dbg').checked = set.debug;
     $('hud').style.display = set.hud ? 'block' : 'none';
-    for (const [id, v] of [['sub', set.sub], ['grain', set.grain], ['bdens', set.bdens], ['bsize', set.bsize]])
+    for (const [id, v] of [['sub', set.sub], ['grain', set.grain], ['look', set.look], ['bdens', set.bdens], ['bsize', set.bsize]])
       $(id).querySelectorAll('button').forEach(b => b.classList.toggle('on', +b.dataset.v === v));
     $('matIcon').innerHTML = set.mat === 0
       ? '<path d="M12 3.5c3.2 4.2 5.6 7.2 5.6 10a5.6 5.6 0 0 1-11.2 0c0-2.8 2.4-5.8 5.6-10z"/>'
@@ -996,7 +1007,7 @@ if (typeof module !== 'undefined') module.exports = { CORE, initCore, createSim,
   bindRange('maxP', 'maxP'); bindRange('damp', 'damp'); bindRange('rate', 'rate'); bindRange('wind', 'wind');
   const bindCheck = (id, key) => $(id).addEventListener('change', e => { set[key] = e.target.checked; if (key === 'auto' && set.auto) sim.maxP = set.maxP; apply(); });
   bindCheck('auto', 'auto'); bindCheck('gust', 'gust'); bindCheck('hudOn', 'hud'); bindCheck('dbg', 'debug');
-  for (const id of ['sub', 'bdens', 'bsize', 'grain']) $(id).addEventListener('click', e => {
+  for (const id of ['sub', 'bdens', 'bsize', 'grain', 'look']) $(id).addEventListener('click', e => {
     const b = e.target.closest('button'); if (!b) return;
     set[id] = +b.dataset.v; apply(); if (id === 'grain') newGrain();
   });
@@ -1371,6 +1382,150 @@ if (typeof module !== 'undefined') module.exports = { CORE, initCore, createSim,
 
   // ---------- Rendern ----------
   const sandCols = ['#d8b26a', '#c79b52', '#e6c787'];
+  // ---------- Realistische Ansicht (WebGL2) ----------
+  // 1. feld:  jeder Partikel als weicher Fleck, aufsummiert -> Dichte von Wasser (r), Tempo (g), Sand (b), Spritzer (a)
+  // 2. licht: grob aufgelöst, summiert nach oben, wie viel Wasser/Sand über einem Punkt liegt -> Tiefe und Schatten
+  // 3. szene: Landschaft im Hintergrund, davor beleuchtete Sandkörner
+  // 4. bild:  Wasser dort, wo die Dichte über WASSER liegt; Normale aus dem Gefälle der Dichte -> Brechung, Glanz, Gischt
+  function makeReal(gl, canvas) {
+    if (!gl.getExtension('EXT_color_buffer_float') && !gl.getExtension('EXT_color_buffer_half_float')) return null;
+    const HEAD = '#version 300 es\nprecision highp float; precision highp int;\n';
+    const LIB = `
+      uniform vec4 view; uniform vec2 size, world; uniform float time;
+      float hash(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+      float noise(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3. - 2. * f);
+        return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), f.x), f.y); }
+      float fbm(vec2 p) { return .5 * noise(p) + .27 * noise(p * 2.03 + 7.1) + .15 * noise(p * 4.1 + 3.7) + .08 * noise(p * 8.3 + 1.9); }
+    `;
+    const QUAD = 'out vec2 uv; void main() { vec2 c = vec2(gl_VertexID & 1, gl_VertexID >> 1); uv = c; gl_Position = vec4(c * 2. - 1., 0., 1.); }';
+    const SPRITE = `layout(location=0) in vec4 p; uniform vec4 view; uniform vec2 size;
+      vec4 place(vec2 q) { vec2 s = ((p.xy - view.xy) * view.z + q) / size * 2. - 1.; return vec4(s.x, -s.y, 0., 1.); }
+      vec2 corner() { return vec2(gl_VertexID & 1, gl_VertexID >> 1) * 2. - 1.; }`;
+    const make = (vs, fs) => {
+      const pr = gl.createProgram();
+      for (const [t, src] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) { const o = gl.createShader(t); gl.shaderSource(o, HEAD + src); gl.compileShader(o); gl.attachShader(pr, o); if (!gl.getShaderParameter(o, gl.COMPILE_STATUS)) console.warn(gl.getShaderInfoLog(o)); }
+      gl.linkProgram(pr); if (!gl.getProgramParameter(pr, gl.LINK_STATUS)) { console.warn(gl.getProgramInfoLog(pr)); return null; }
+      const u = {}; for (let i = gl.getProgramParameter(pr, gl.ACTIVE_UNIFORMS) - 1; i >= 0; i--) { const n = gl.getActiveUniform(pr, i).name; u[n] = gl.getUniformLocation(pr, n); }
+      return { pr, u };
+    };
+    const field = make(`${SPRITE} out vec2 q; flat out vec4 c;
+      void main() {
+        // Tropfen im Verbund: breiter Fleck, damit eine glatte Fläche entsteht; freie Tropfen: schmal, damit sie rund bleiben
+        bool sand = p.w >= 1000.; float spray = sand ? 0. : floor(p.w) / 100., R = p.z * (sand ? 3. : mix(4.8, 2.7, spray)) * view.z, D = max(R, 1.5); q = corner();
+        float a = R * R / (D * D);
+        c = sand ? vec4(0, 0, a, 0) : vec4(1., fract(p.w), 0., spray) * a * (1. + .7 * spray); gl_Position = place(q * D);
+      }`, 'in vec2 q; flat in vec4 c; out vec4 o; void main() { float k = 1. - dot(q, q); if (k <= 0.) discard; o = c * k * k; }');
+    const light = make(QUAD, `${LIB} in vec2 uv; uniform sampler2D F; out vec4 o;
+      void main() {
+        float s = 4., w = 0., g = 0.; vec2 q = uv, d = vec2(0., 1.) * view.z / size;
+        for (int i = 0; i < 28; i++) {
+          vec4 f = texture(F, q); if (q.y > 1. || q.x < 0.) break;
+          w += s * smoothstep(.7, 2., f.r); g += s * smoothstep(.5, 1.6, f.b); q += d * s; s *= 1.17;
+        }
+        o = vec4(exp(-w / 420.), exp(-g / 45.), exp(-w / 90.), 1.);
+      }`);
+    const back = make(QUAD, `${LIB} in vec2 uv; uniform sampler2D F, L; out vec4 o;
+      void main() {
+        vec2 w = vec2(uv.x, 1. - uv.y) * size / view.z + view.xy; float h = 1. - w.y / world.y, u = w.x / 1000.;
+        vec3 c = mix(vec3(.86, .91, .92), vec3(.35, .58, .82), smoothstep(.12, 1., h));
+        float cl = smoothstep(.48, .78, fbm(vec2(u * 1.5 + time * .004, h * 5.)) ); c = mix(c, vec3(.97), cl * .65 * smoothstep(.15, .5, h));
+        float h1 = .27 + .06 * sin(u * 2.1 + 1.) + .03 * sin(u * 5.3), h2 = .17 + .045 * sin(u * 2.9 + 4.) + .02 * sin(u * 7.7 + 2.), h3 = .075 + .025 * sin(u * 4.1);
+        c = mix(c, vec3(.60, .73, .77), smoothstep(.012, -.012, h - h1));
+        c = mix(c, vec3(.50, .64, .55) * (.92 + .16 * fbm(w / 60.)), smoothstep(.010, -.010, h - h2));
+        c = mix(c, vec3(.42, .55, .36) * (.85 + .3 * fbm(w / 25.)), smoothstep(.008, -.008, h - h3));
+        if (w.x < 0. || w.x > world.x || w.y < 0. || w.y > world.y) c *= .45;
+        float s = texture(F, uv).b;                                           // dunkler Grund zwischen den Körnern
+        c = mix(c, vec3(.62, .48, .31) * (.55 + .45 * texture(L, uv).g), smoothstep(.75, 1.25, s));
+        o = vec4(c, 1.);
+      }`);
+    const grain = make(`${SPRITE} uniform sampler2D F, L; out vec2 q; flat out float R, h, lit, wet; flat out vec2 slope;
+      void main() {
+        q = vec2(0); R = 0.; h = lit = wet = 0.; slope = vec2(0); gl_Position = vec4(2., 2., 2., 1.); if (p.w < 1000.) return;
+        h = fract(p.w); R = p.z * 1.4 * view.z; vec2 c = corner(); q = c * (1. + 1. / R);
+        gl_Position = place(q * R); vec2 t = (p.xy - view.xy) * view.z / size; t.y = 1. - t.y;
+        vec4 f = textureLod(F, t, 0.); vec2 e = 9. * view.z / size;
+        slope = vec2(textureLod(F, t - vec2(e.x, 0), 0.).b - textureLod(F, t + vec2(e.x, 0), 0.).b, textureLod(F, t - vec2(0, e.y), 0.).b - textureLod(F, t + vec2(0, e.y), 0.).b) * .22;
+        lit = textureLod(L, t, 0.).g; wet = smoothstep(.3, 1.5, f.r);
+      }`, `in vec2 q; flat in float R, h, lit, wet; flat in vec2 slope; out vec4 o;
+      void main() {
+        float d = length(q), th = atan(q.y, q.x), a1 = fract(h * 91.7), a2 = fract(h * 517.3);
+        float rim = 1. - .10 * (1. + sin(3. * th + h * 60.)) - .05 * (1. + sin(5. * th + a1 * 40.));   // kantiger Umriss
+        float a = clamp((rim - d) * R + .5, 0., 1.); if (a <= 0.) discard;
+        vec3 c = mix(vec3(.84, .68, .45), vec3(.96, .85, .64), a1);
+        c = a2 < .025 ? vec3(.48, .38, .30) : a2 < .09 ? vec3(.78, .56, .38) : a2 > .94 ? vec3(.98, .95, .87) : c;
+        vec3 n = normalize(vec3(q.x * .8 + slope.x, -q.y * .8 + slope.y, .75));
+        float l = max(0., dot(n, normalize(vec3(-.45, .75, .6))));
+        c *= (.58 + .52 * l) * mix(.70, 1., lit) * mix(1., .58, wet);
+        c += vec3(1., .95, .85) * pow(l, 24.) * (.10 + .25 * wet) * step(.7, a1);                              // glitzernde Quarzflächen
+        o = vec4(c, 1.) * a;
+      }`);
+    const final = make(QUAD, `${LIB} in vec2 uv; uniform sampler2D F, L, B; out vec4 o;
+      const float WASSER = .95;
+      float ridge(vec2 p) { float a = noise(p + time * .35), b = noise(p * 1.7 - time * .28 + 9.); return pow(1. - abs(a + b - 1.), 6.); }
+      void main() {
+        vec4 f = texture(F, uv); vec3 bg = texture(B, uv).rgb; vec4 li = texture(L, uv);
+        vec2 w = vec2(uv.x, 1. - uv.y) * size / view.z + view.xy;
+        float aa = max(fwidth(f.r), .04), cov = smoothstep(WASSER - aa, WASSER + aa, f.r);
+        if (cov <= 0.) { o = vec4(bg, 1.); return; }
+        vec2 e = 3.5 * view.z / size;
+        vec2 g = vec2(texture(F, uv + vec2(e.x, 0)).r - texture(F, uv - vec2(e.x, 0)).r, texture(F, uv + vec2(0, e.y)).r - texture(F, uv - vec2(0, e.y)).r);
+        float edge = 1. - smoothstep(1.0, 3.0, f.r);                            // 1 am Rand, 0 im Innern
+        vec2 wave = vec2(noise(w / 38. + time * .5), noise(w / 38. + 40. - time * .45)) - .5;
+        vec3 n = normalize(vec3(-g * edge * .75 + wave * .16, .8));
+        vec3 b = texture(B, uv - n.xy * 26. * view.z / size).rgb;              // Brechung
+        float sand = smoothstep(.9, 2., f.b), deep = 1. - li.r;
+        vec3 T = exp(-vec3(2.3, .62, .36) * (.28 + 1.5 * deep) * (1. - .55 * edge));   // Rot wird zuerst verschluckt
+        vec3 c = b * T + vec3(.02, .20, .27) * (1. - T.r) * (.35 + .65 * li.r);
+        c += vec3(.75, .95, 1.) * ridge(w / 24.) * .10 * li.b * (1. - edge);      // Lichtnetze nahe der Oberfläche
+        float up = clamp(n.y, 0., 1.);
+        c = mix(c, vec3(.88, .95, 1.), edge * up * .5);                        // Himmel spiegelt sich in der Oberfläche
+        c += vec3(1.) * pow(max(0., dot(n, normalize(vec3(-.4, .75, .75)))), 60.) * edge * .55;
+        c *= 1. - .25 * edge * clamp(-n.y, 0., 1.);
+        float v = f.g / max(f.r, .01), spray = f.a / max(f.r, .01);
+        float foam = smoothstep(.30, .85, v) * (.25 + .75 * edge) * (.55 + .7 * noise(w / 5. + time)) + .06 * spray * edge;
+        c = mix(c, vec3(.93, .97, .99), clamp(foam, 0., .8));
+        c = mix(c, bg * vec3(.80, .88, .92), sand * .85);                      // Porenwasser: Sand bleibt sichtbar, nur nass
+        o = vec4(mix(bg, c, cov), 1.);
+      }`);
+    if (!field || !light || !back || !grain || !final) return null;
+    const target = (fmt, type) => ({ tex: gl.createTexture(), fb: gl.createFramebuffer(), w: 0, h: 0, fmt, type });
+    const tF = target(gl.RGBA16F, gl.HALF_FLOAT), tL = target(gl.RGBA8, gl.UNSIGNED_BYTE), tB = target(gl.RGBA8, gl.UNSIGNED_BYTE);
+    const fit = (t, w, h) => {
+      if (t.w === w && t.h === h) return true; t.w = w; t.h = h;
+      gl.bindTexture(gl.TEXTURE_2D, t.tex); gl.texImage2D(gl.TEXTURE_2D, 0, t.fmt, w, h, 0, gl.RGBA, t.type, null);
+      for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, t.fb); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t.tex, 0);
+      return gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+    };
+    if (!fit(tF, 4, 4)) return null;
+    const vaoQuad = gl.createVertexArray();   // Vollbild-Rechteck ohne Attribute
+    return {
+      draw(n, view, DPR, WW, WH) {
+        const cw = canvas.width, ch = canvas.height, k = 0.75 / DPR;   // Dichtefeld: 0,75 Punkte je CSS-Pixel, unabhängig von DPR
+        fit(tF, Math.max(1, Math.round(cw * k)), Math.max(1, Math.round(ch * k))); fit(tL, Math.max(1, Math.round(cw * k / 5)), Math.max(1, Math.round(ch * k / 5))); fit(tB, cw, ch);
+        const pass = (p, t, scale) => {
+          gl.bindFramebuffer(gl.FRAMEBUFFER, t ? t.fb : null); const w = t ? t.w : cw, h = t ? t.h : ch; gl.viewport(0, 0, w, h);
+          gl.useProgram(p.pr); const u = p.u;
+          if (u.view) gl.uniform4f(u.view, view.x, view.y, view.z * DPR * scale, 0);
+          if (u.size) gl.uniform2f(u.size, cw * scale, ch * scale);
+          if (u.world) gl.uniform2f(u.world, WW, WH);
+          if (u.time) gl.uniform1f(u.time, performance.now() / 1000 % 3600);
+          [['F', tF], ['L', tL], ['B', tB]].forEach(([name, t], i) => { if (u[name]) { gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, t.tex); gl.uniform1i(u[name], i); } });
+        };
+        const quad = () => { gl.bindVertexArray(vaoQuad); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); gl.bindVertexArray(null); };
+        for (let i = 0; i < 3; i++) { gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, null); }
+        pass(field, tF, k); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT); gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE);
+        if (n) gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, n);
+        gl.disable(gl.BLEND);
+        pass(light, tL, 1); quad();
+        pass(back, tB, 1); quad();
+        gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+        pass(grain, tB, 1); if (n) gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, n);
+        gl.disable(gl.BLEND); pass(final, null, 1); quad();
+      },
+    };
+  }
+
   // Partikel zeichnet die Grafikkarte: ein Rechteck je Partikel, Kreis im Fragment-Shader. Ohne WebGL2: Canvas-Pfade.
   const paint = (() => {
     const gl = glCv.getContext('webgl2', { alpha: true, antialias: false, premultipliedAlpha: true });
@@ -1400,12 +1555,24 @@ if (typeof module !== 'undefined') module.exports = { CORE, initCore, createSim,
     gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
     gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 0, 0); gl.vertexAttribDivisor(0, 1);
     gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    const real = makeReal(gl, glCv);
     let data = new Float32Array(0), lost = false;
     glCv.addEventListener('webglcontextlost', () => { lost = true; });   // render() zeichnet dann mit Canvas-Pfaden weiter
-    return () => {
+    const paint = () => {
       if (lost) return false;
       const { x, y, r, type, nc, shade } = sim.p, n = sim.n;
       if (data.length < n * 4) { data = new Float32Array(Math.ceil(n * 1.5) * 4); gl.bufferData(gl.ARRAY_BUFFER, data.byteLength, gl.DYNAMIC_DRAW); }
+      if (set.look && real) {   // w: Wasser = Tempo 0..1 + ganzzahlig 0..100, wie frei der Tropfen fliegt; Sand = 1000 + Zufallswert des Korns
+        const { vx, vy, rho } = sim.p;
+        for (let i = 0, k = 0; i < n; i++, k += 4) {
+          data[k] = x[i]; data[k + 1] = y[i]; data[k + 2] = r[i];
+          data[k + 3] = type[i] ? 1000 + shade[i] * 0.99 : Math.min(0.99, Math.sqrt(vx[i] * vx[i] + vy[i] * vy[i]) / 1500) + Math.round(100 * clamp(1.4 - rho[i] * 1.6, 0, 1));
+        }
+        if (n) gl.bufferSubData(gl.ARRAY_BUFFER, 0, data, 0, n * 4);
+        real.draw(n, view, DPR, WW, WH);
+        return true;
+      }
+      gl.useProgram(pr); gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
       let sand = 0;
       for (let i = 0, k = 0; i < n; i++, k += 4) {
         data[k] = x[i]; data[k + 1] = y[i]; data[k + 2] = r[i];
@@ -1420,7 +1587,11 @@ if (typeof module !== 'undefined') module.exports = { CORE, initCore, createSim,
       if (sand) draw(2);
       return true;
     };
+    paint.real = () => !!real && !lost;
+    return paint;
   })();
+  const isReal = () => !!set.look && !!paint && paint.real();
+  if (!paint || !paint.real()) { $('look').querySelector('[data-v="1"]').disabled = true; $('lookHint').textContent = 'Die realistische Ansicht braucht WebGL2 mit Gleitkomma-Texturen. Dieses Gerät bietet das nicht an.'; }
   function paintPaths() {   // Ersatz ohne WebGL2
     const P = sim.p, n = sim.n;
     // Wasser: große, überlappende Kreise in einem Pfad -> geschlossene Fläche (Ruheabstand ~7 px),
@@ -1438,6 +1609,36 @@ if (typeof module !== 'undefined') module.exports = { CORE, initCore, createSim,
     }
   }
   const worldGrad = bg.createLinearGradient(0, 0, 0, WH); worldGrad.addColorStop(0, '#1b3a5a'); worldGrad.addColorStop(0.5, '#16324f'); worldGrad.addColorStop(1, '#0d1b2a');
+  // Realistische Ansicht: Striche als Holzlatten (feste Aufgaben-Striche als Stein), Bälle als Wasserball bzw. Stahlkugel
+  function realStrokes() {
+    const line = (pts, w, c, ox, oy) => {
+      ctx.lineWidth = w; ctx.strokeStyle = c; ctx.beginPath(); ctx.moveTo(pts[0][0] + ox, pts[0][1] + oy);
+      for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0] + ox, pts[i][1] + oy);
+      ctx.stroke();
+    };
+    const layers = [[1, 0, ['#38220f', '#3c4046']], [0.78, 0.08, ['#7a4f2a', '#747a82']], [0.4, -0.22, ['#a06f40', '#9aa1a9']], [0.1, -0.45, ['#d0a06a', '#cfd5db']]];
+    for (const [w, o, c] of layers) for (const s of sim.strokes) line(s.pts, s.rad * 2 * w, c[s.fixed ? 1 : 0], o * s.rad * 0.5, o * s.rad);
+  }
+  function realBalls() {
+    for (const b of sim.balls) {
+      ctx.save(); ctx.translate(b.x, b.y);
+      ctx.beginPath(); ctx.arc(0, 0, b.r, 0, 6.2832); ctx.clip();
+      if (b.dens < 1) {
+        ctx.rotate(b.ang);
+        for (let k = 0; k < 6; k++) { ctx.fillStyle = ['#e23b2e', '#fbfaf5', '#f5b921', '#fbfaf5', '#2378c9', '#fbfaf5'][k]; ctx.beginPath(); ctx.moveTo(0, 0); ctx.arc(0, 0, b.r + 1, k * 1.0472, (k + 1) * 1.0472 + 0.02); ctx.fill(); }
+        ctx.fillStyle = '#fbfaf5'; ctx.beginPath(); ctx.arc(0, 0, b.r * 0.18, 0, 6.2832); ctx.fill();
+        ctx.rotate(-b.ang);
+      } else {
+        ctx.fillStyle = '#8b939c'; ctx.fillRect(-b.r, -b.r, 2 * b.r, 2 * b.r);
+        ctx.rotate(b.ang); ctx.fillStyle = 'rgba(30,36,44,0.55)'; ctx.fillRect(-b.r, -b.r * 0.07, 2 * b.r, b.r * 0.14); ctx.rotate(-b.ang);
+      }
+      const g = ctx.createRadialGradient(-b.r * 0.35, -b.r * 0.45, b.r * 0.05, 0, 0, b.r * 1.05);   // Licht von links oben
+      g.addColorStop(0, 'rgba(255,255,255,0.85)'); g.addColorStop(0.25, 'rgba(255,255,255,0.15)'); g.addColorStop(0.6, 'rgba(0,0,0,0.05)'); g.addColorStop(1, 'rgba(0,10,30,0.6)');
+      ctx.fillStyle = g; ctx.fillRect(-b.r, -b.r, 2 * b.r, 2 * b.r);
+      if (b.sub > 0.05) { ctx.fillStyle = `rgba(20,110,140,${0.4 * b.sub})`; ctx.fillRect(-b.r, -b.r + 2 * b.r * (1 - b.sub), 2 * b.r, 2 * b.r); }
+      ctx.restore();
+    }
+  }
   // Drei Ebenen: Hintergrund (bg, nur bei geänderter Ansicht), Partikel (gl), alles Übrige (cv, durchsichtig)
   let bgKey = '';
   function renderBg() {
@@ -1456,7 +1657,7 @@ if (typeof module !== 'undefined') module.exports = { CORE, initCore, createSim,
     bg.strokeStyle = 'rgba(200,225,255,0.14)'; bg.strokeRect(0, 0, WW, WH);
   }
   function render() {
-    renderBg();
+    if (!isReal()) renderBg();   // die realistische Ansicht zeichnet ihren Hintergrund selbst
     const z = view.z, px1 = 1 / z;   // 1 Bildschirmpixel in Weltkoordinaten
     ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, cv.width, cv.height);
     ctx.setTransform(DPR * z, 0, 0, DPR * z, -view.x * DPR * z, -view.y * DPR * z);
@@ -1490,7 +1691,7 @@ if (typeof module !== 'undefined') module.exports = { CORE, initCore, createSim,
 
     // Striche: eigene Dicke; feste Aufgaben-Striche in Bernstein (nicht radierbar)
     ctx.lineCap = 'round'; ctx.lineJoin = 'round';
-    for (const s of sim.strokes) {
+    if (isReal()) realStrokes(); else for (const s of sim.strokes) {
       ctx.lineWidth = s.rad * 2; ctx.strokeStyle = s.fixed ? '#e9b95c' : '#e8eef5';
       ctx.beginPath(); ctx.moveTo(s.pts[0][0], s.pts[0][1]);
       for (let i = 1; i < s.pts.length; i++) ctx.lineTo(s.pts[i][0], s.pts[i][1]);
@@ -1501,7 +1702,7 @@ if (typeof module !== 'undefined') module.exports = { CORE, initCore, createSim,
       for (const q of drawing) ctx.lineTo(q[0], q[1]); ctx.stroke();
     }
     // Bälle (Markierung zeigt Rotation -> Rollen vs. Rutschen sichtbar)
-    for (const b of sim.balls) {
+    if (isReal()) realBalls(); else for (const b of sim.balls) {
       ctx.fillStyle = b.dens < 1 ? '#ff9f1c' : '#c0392b';
       ctx.beginPath(); ctx.arc(b.x, b.y, b.r, 0, 6.2832); ctx.fill();
       ctx.strokeStyle = '#fff'; ctx.lineWidth = Math.max(1.5, b.r * 0.14); ctx.beginPath();
@@ -1510,7 +1711,7 @@ if (typeof module !== 'undefined') module.exports = { CORE, initCore, createSim,
     // Werkzeug-Cursor (Maus: schwebend, Finger: solange gedrückt)
     if ((pointer.down || pointer.hover) && !pan && !pinch) {
       const rr = ui.tool === 'erase' ? ERASER[set.eraser] : ui.tool === 'pour' ? POUR : ui.tool === 'ball' ? set.bsize : ui.tool === 'draw' && !pointer.down ? PEN[set.pen] : 0;
-      if (rr) { ctx.strokeStyle = 'rgba(255,255,255,0.55)'; ctx.lineWidth = px1; ctx.beginPath(); ctx.arc(pointer.x, pointer.y, rr, 0, 6.2832); ctx.stroke(); }
+      if (rr) { ctx.strokeStyle = isReal() ? 'rgba(20,30,45,0.7)' : 'rgba(255,255,255,0.55)'; ctx.lineWidth = px1; ctx.beginPath(); ctx.arc(pointer.x, pointer.y, rr, 0, 6.2832); ctx.stroke(); }
     }
     if (set.debug) {
       const P = sim.p, n = sim.n; ctx.fillStyle = '#ff0'; for (let i = 0; i < n; i++) if (P.nc[i] <= 1) ctx.fillRect(P.x[i] - 1, P.y[i] - 1, 2, 2);
