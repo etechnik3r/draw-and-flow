@@ -2,7 +2,7 @@
 
 Browser-Demo: Striche zeichnen, Wasser/Sand regnen oder schütten lassen, Bälle setzen, Wind mit Böen. Das Verhalten ergibt sich aus einer positionsbasierten Partikelsimulation (keine Formerkennung). Maßstab: 1 m = 250 px.
 
-Starten: `index.html` im Browser öffnen. Keine Abhängigkeiten.
+Starten: `index.html` im Browser öffnen. Keine Abhängigkeiten. Mehrere Rechen-Threads gibt es nur über http(s) (z. B. GitHub Pages); direkt als Datei geöffnet rechnet ein Thread.
 
 ## Bedienung
 
@@ -13,7 +13,8 @@ Schlanke Icon-Leiste oben: Zeichnen, Radieren, Ball, Schütten · Material (Wass
 
 Zahnrad-Menü (Einstellungen werden im Browser gespeichert):
 
-- **Max. Wassertropfen** 500 – 10 000 (Standard 5 000); *Auto-Leistung* senkt das Budget, wenn das Gerät nicht hinterherkommt
+- **Max. Partikel** 5 000 – 150 000 (Standard 75 000); *Auto-Leistung* senkt das Budget, wenn das Gerät nicht hinterherkommt
+- **Körnung** normal / fein (Standard) / sehr fein: 1-, 2- bzw. 4-mal so viele Partikel pro Fläche. Aufgaben laufen immer mit „normal“
 - **Dämpfung** (Viskosität), **Präzision** (Teilschritte pro Bild), **Regenstärke**
 - **Wind** und Böen, **Ball** (leicht/schwer, S/M/L), Statistik/Debug, Partikel leeren, Alles löschen
 
@@ -37,9 +38,26 @@ Bernsteinfarbene Striche gehören zur Aufgabe und lassen sich nicht radieren. Un
 
 ## Physik in Kürze
 
-- Positionsbasierte Dynamik mit 8 Teilschritten pro Bild.
+- Positionsbasierte Dynamik mit 8 Teilschritten pro Bild (feine Körnung f: 8/f, Druckkonstanten relativ zur Tropfengröße × 1/f², damit der Pegel gleich bleibt).
 - Wasser–Wasser: *Double Density Relaxation* (Clavet et al. 2005), Druck aus lokaler Dichte, nur abstoßend. Harte Kugelkontakte allein verklemmen im Ruhezustand wie ein Glas (Pegel gleichen sich nicht aus, Bälle bleiben unter Wasser).
 - Viskosität (XSPH) als einstellbare Dämpfung: Schwappen klingt ab, das Becken wird still.
-- Sand: harte Kontakte mit Coulomb-Reibung, Schock-Propagation und Vorstabilisierung (stabile Haufen).
+- Sand: harte Kontakte mit Coulomb-Reibung, Schock-Propagation und Vorstabilisierung (stabile Haufen). Kontakte sind plastisch: Eine aufgelöste Überlappung beschleunigt ein Korn höchstens mit 4 g, sonst spritzen dichte Haufen.
 - Sand im Wasser: Der Tropfen weicht dem Korn aus (Verdrängung, der Pegel steigt). Auftrieb nach Archimedes mit Korndichte 2,65 (Quarz) und Widerstand relativ zum umgebenden Wasser: Ein Einzelkorn sinkt mit ≈ 0,4 m/s und setzt sich als Sediment am Boden ab. Körner wirken fürs Wasser als Randpartikel (zählen in der Dichte, drücken mit dem Wasserdruck; Akinci et al. 2012). Eingeschlossenes Porenwasser wird schrittweise herausgedrückt und durch Darcy-Reibung gebremst; sonst schießt es mit Tausenden px/s heraus.
 - Bälle im Wasser: Auftrieb nach Archimedes aus dem eingetauchten Anteil plus Strömungswiderstand; Rollen mit Haftreibung.
+
+## Rechenleistung
+
+- `src/sim.c`: heiße Schleifen in C, als WebAssembly mit SIMD (4 Paare pro Befehl) in `index.html` eingebettet. Nach Änderungen `src/build.sh` ausführen (braucht clang, wasm-ld, python3).
+- Partikel werden alle zwei Teilschritte nach Gitterzellen sortiert; Nachbarn liegen damit im Speicher hintereinander.
+- Bis zu 8 Threads über geteilten Speicher. Die Paarschleifen laufen in waagerechten Bändern, erst die geraden, dann die ungeraden, ohne Sperren.
+- `sw.js` setzt die dafür nötigen Kopfzeilen (COOP/COEP); beim ersten Besuch lädt die Seite deshalb einmal neu.
+- Partikel zeichnet WebGL2 (Ersatz: Canvas-Pfade).
+
+Messung (Xeon 2,1 GHz, 4 vCPU, Körnung normal, ms pro Simulationsschritt):
+
+| | vorher, 5 000 | jetzt, 5 000, 1 Thread | jetzt, 75 000, 1 Thread | jetzt, 75 000, 4 Threads |
+|---|---|---|---|---|
+| Wasser | 13 | 4 | 81 | 29 |
+| Sand | 38 | 10 | 131 | 47 |
+
+Für 60 Bilder/s müssen es unter etwa 13 ms sein. „Fein“ kostet bei gleicher Partikelzahl rund das 1,5-Fache.
